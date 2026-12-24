@@ -16,6 +16,8 @@ from app.core.violations import (
 class RedLightDetector(BaseViolationDetector):
     """مركبة تعبر خط التوقف بينما الإشارة حمراء."""
 
+    required_classes = frozenset({"traffic_light_red"})
+
     def detect(
         self,
         tracks: list[Track],

@@ -350,6 +350,7 @@ class LibraryService:
         "scenes",
         "calibrations",
         "zones",
+        "analysis_runs",
     )
 
     def delete_video(self, video_id: int, *, audit: bool = True) -> None:

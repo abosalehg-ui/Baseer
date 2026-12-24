@@ -275,7 +275,7 @@ def test_ensure_anon_salt_generates_and_persists(tmp_path: Path, monkeypatch) ->
 
 
 # ============================================
-# 9. جاهزية مجمَّعة بأربعة استعلامات
+# 9. جاهزية مجمَّعة بعدد استعلامات ثابت
 # ============================================
 def test_readiness_bulk_matches_single_and_batches_queries(
     tmp_db: Database, tmp_path: Path
@@ -326,7 +326,7 @@ def test_readiness_bulk_matches_single_and_batches_queries(
         service.readiness_bulk(ids)
     finally:
         tmp_db.fetch_all = original  # type: ignore[method-assign]
-    assert len(calls) == 4, f"توقعنا 4 استعلامات مجمَّعة، جرى {len(calls)}"
+    assert len(calls) == 5, f"توقعنا 5 استعلامات مجمَّعة، جرى {len(calls)}"
 
 
 def test_readiness_bulk_tolerates_missing_video(tmp_db: Database) -> None:

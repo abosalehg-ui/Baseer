@@ -7,7 +7,12 @@ from dataclasses import dataclass, field
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from app.core.analyzer import AnalysisConfig, AnalysisResult, AnalyzerService
+from app.core.analyzer import (
+    AnalysisCancelledError,
+    AnalysisConfig,
+    AnalysisResult,
+    AnalyzerService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +21,7 @@ logger = logging.getLogger(__name__)
 class InferenceReport:
     """ملخّص دفعة استدلال — النتائج **والإخفاقات** معاً.
 
-    الإشارة كانت تحمل قائمة النتائج الناجحة وحدها، فالإخفاقات تُسجَّل في الـlog
-    وتختفي: مستخدم يُشغّل الاستدلال على 50 مقطعاً ويفشل 20 منها (نموذج ناقص،
-    ملف محذوف، CUDA OOM، بصمة نموذج لا تطابق) يرى «اكتمل استدلال 30 مقطع» ولا
-    يعرف أن ثلث العمل سقط ولا أيّ مقطع. تبويب التحليل يعرض إخفاقاته أصلاً
-    (`_show_failures`) — هذا يوحّد السلوك.
+    الإخفاقات جزء من النتيجة حتى يعرف المستخدم أيّ مقطع فشل ولماذا.
     """
 
     results: list[AnalysisResult] = field(default_factory=list)
@@ -32,6 +33,7 @@ class InferenceWorker(QObject):
     """يُجري الاستدلال على دفعة مقاطع في thread منفصل."""
 
     progress = pyqtSignal(int, int, int)  # current, total, video_id
+    frame_progress = pyqtSignal(int, int)  # الإطارات المعالجة، الإجمالي (0 = غير معروف)
     finished = pyqtSignal(object)  # InferenceReport
     failed = pyqtSignal(str)
 
@@ -47,9 +49,18 @@ class InferenceWorker(QObject):
         self._config = config
         self._service = service
         self._cancelled = False
+        self._last_percent = -1
 
     def cancel(self) -> None:
+        """يوقف الاستدلال داخل المقطع الجاري، لا بعد انتهائه."""
         self._cancelled = True
+
+    def _on_frame(self, done: int, total: int) -> None:
+        # إشارة لكل 1% على الأكثر — لا إشارة لكل إطار
+        percent = done * 100 // total if total else done // 100
+        if percent != self._last_percent:
+            self._last_percent = percent
+            self.frame_progress.emit(done, total)
 
     def run(self) -> None:
         try:
@@ -59,9 +70,19 @@ class InferenceWorker(QObject):
             for index, vid in enumerate(self._video_ids, start=1):
                 if self._cancelled:
                     break
+                self._last_percent = -1
                 self.progress.emit(index, len(self._video_ids), vid)
                 try:
-                    results.append(service.analyze_video(vid, self._config))
+                    results.append(
+                        service.analyze_video(
+                            vid,
+                            self._config,
+                            should_stop=lambda: self._cancelled,
+                            progress_cb=self._on_frame,
+                        )
+                    )
+                except AnalysisCancelledError:
+                    break
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("فشل تحليل المقطع %d: %s", vid, exc)
                     failures.append(f"المقطع #{vid}: {exc}")

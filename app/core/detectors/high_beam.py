@@ -15,7 +15,14 @@ import numpy as np
 from app.constants import ViolationType
 from app.core.analyzer import Detection
 from app.core.frame_sampler import FrameProvider, FrameSampler
-from app.core.violations import BaseViolationDetector, Track, ViolationCandidate, Zone
+from app.core.violations import (
+    BaseViolationDetector,
+    Track,
+    ViolationCandidate,
+    Zone,
+    frame_step,
+    longest_run,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +95,7 @@ class HighBeamDetector(BaseViolationDetector):
         # 1) نُفهرِس المركبات المطلوب فحصها حسب رقم الإطار.
         #    نحتفظ بالـ bboxes فقط (بضع عشرات البايتات) لا بالإطارات نفسها.
         boxes_per_frame: dict[int, list[tuple[int, tuple[float, float, float, float]]]] = {}
+        sampled_per_track: dict[int, list[int]] = {}
         for track in tracks:
             if track.class_name not in VEHICLE_CLASSES:
                 continue
@@ -102,6 +110,7 @@ class HighBeamDetector(BaseViolationDetector):
                 if next_eligible_frame is not None and det.frame_no < next_eligible_frame:
                     continue
                 boxes_per_frame.setdefault(det.frame_no, []).append((track.track_id, det.bbox))
+                sampled_per_track.setdefault(track.track_id, []).append(det.frame_no)
                 next_eligible_frame = det.frame_no + self._sample_every_n_frames
 
         # 2) نعالج إطاراً واحداً في كل لحظة ثم نتخلّص منه.
@@ -126,21 +135,22 @@ class HighBeamDetector(BaseViolationDetector):
             if track.class_name not in VEHICLE_CLASSES:
                 continue
             track_frames = sorted(bright_frames_per_track.get(track.track_id, []))
-            if not track_frames:
+            run = longest_run(
+                track_frames, fps=fps, step=frame_step(sampled_per_track.get(track.track_id, []))
+            )
+            if run is None or run.seconds < self._min_duration_sec:
                 continue
-            duration_s = (track_frames[-1] - track_frames[0] + 1) / fps
-            if duration_s < self._min_duration_sec:
-                continue
+            run_frames = [f for f in track_frames if run.start <= f <= run.end]
             violations.append(
                 ViolationCandidate(
                     violation_type=ViolationType.HIGH_BEAM_MISUSE,
                     track_id=track.track_id,
-                    start_ms=int(track_frames[0] * 1000 / fps),
-                    end_ms=int(track_frames[-1] * 1000 / fps),
-                    confidence=min(0.75, 0.55 + duration_s / 20.0),
-                    evidence_frames=track_frames[:5],
+                    start_ms=int(run.start * 1000 / fps),
+                    end_ms=int(run.end * 1000 / fps),
+                    confidence=min(0.75, 0.55 + run.seconds / 20.0),
+                    evidence_frames=run_frames[:5],
                     notes=(
-                        f"[heuristic] بقع ساطعة في منطقة المصابيح لمدة {duration_s:.1f} ثانية "
+                        f"[heuristic] بقع ساطعة في منطقة المصابيح لمدة {run.seconds:.1f} ثانية "
                         "— يحتاج تأكيد بشري"
                     ),
                 )

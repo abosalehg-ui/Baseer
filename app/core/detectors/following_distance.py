@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from app.constants import ViolationType
 from app.core.analyzer import Detection
-from app.core.violations import BaseViolationDetector, Track, ViolationCandidate, Zone
+from app.core.violations import (
+    BaseViolationDetector,
+    Track,
+    ViolationCandidate,
+    Zone,
+    frame_step,
+    longest_run,
+)
 from app.utils.geometry import speed_from_timed_centers_kmh
 
 VEHICLE_CLASSES = ("vehicle", "motorcycle")
@@ -160,16 +167,14 @@ class FollowingDistanceDetector(BaseViolationDetector):
             if ttc < self._ttc_threshold_sec or gap_m < half_speed_rule_m:
                 unsafe_frames.append(f)
 
-        if not unsafe_frames:
+        # أطول فترة غير آمنة **متواصلة** — لا المسافة بين أول لحظة وآخر لحظة
+        run = longest_run(unsafe_frames, fps=fps, step=frame_step(shared_frames))
+        if run is None or run.seconds < self._min_violation_sec:
             return None
-
-        # تحقق من تتابع زمني كافٍ
-        duration_s = (unsafe_frames[-1] - unsafe_frames[0] + 1) / fps
-        if duration_s < self._min_violation_sec:
-            return None
+        run_frames = [f for f in unsafe_frames if run.start <= f <= run.end]
 
         # نوتس بالأرقام الأخيرة المُحسبة
-        last_f = unsafe_frames[-1]
+        last_f = run.end
         last_gap_m = (
             max(0.0, follower_by_frame[last_f].bbox[1] - leader_by_frame[last_f].bbox[3])
             * meters_per_px
@@ -179,16 +184,16 @@ class FollowingDistanceDetector(BaseViolationDetector):
         return ViolationCandidate(
             violation_type=ViolationType.UNSAFE_FOLLOWING,
             track_id=follower.track_id,
-            start_ms=int(unsafe_frames[0] * 1000 / fps),
-            end_ms=int(unsafe_frames[-1] * 1000 / fps),
-            confidence=min(0.90, 0.55 + duration_s / 10.0),
+            start_ms=int(run.start * 1000 / fps),
+            end_ms=int(run.end * 1000 / fps),
+            confidence=min(0.90, 0.55 + run.seconds / 10.0),
             evidence_frames=[
-                unsafe_frames[0],
-                unsafe_frames[len(unsafe_frames) // 2],
-                unsafe_frames[-1],
+                run_frames[0],
+                run_frames[len(run_frames) // 2],
+                run_frames[-1],
             ],
             notes=(
-                f"سرعة المتبوع≈{v_follower_kmh:.0f} كم/س، "
+                f"سرعة التابع≈{v_follower_kmh:.0f} كم/س، "
                 f"المسافة≈{last_gap_m:.1f} م، "
                 f"TTC≈{last_ttc:.1f} ث (الأمان ≥ {self._ttc_threshold_sec:.1f} ث)"
             ),
