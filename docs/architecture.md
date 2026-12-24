@@ -17,22 +17,32 @@
 - `app/core/library.py` — استيراد المقاطع وفهرستها (المرحلة 2)
 - `app/core/annotator.py` — جسر CVAT (المرحلة 3-4)
 - `app/core/trainer.py` — تدريب YOLO (المرحلة 5-6)
-- `app/core/analyzer.py` — inference + ByteTrack (المرحلة 7)
+- `app/core/inference.py` — تشغيل YOLO + ByteTrack، بتقدّم وإيقاف داخل المقطع
+- `app/core/analyzer.py` — حفظ الكشوفات وفئات النموذج (`analysis_runs`) واستخراج المخالفات
+- `app/core/readiness.py` — ما ينقص كل كاشف في كل مقطع: فئة في النموذج، منطقة، معايرة
 - `app/core/violations.py` — أنواع محرك المخالفات (Zone/Track/Candidate) ومساعداته
 - `app/core/detectors/` — الكواشف التسعة، كل كاشف في ملف مستقل
 - `app/core/rules.py` — الـpipeline: يُشغّل الكواشف ويُرجع النتائج **والإخفاقات**
-- `app/core/exporter.py` — تصدير التقارير (المرحلة 8)
+- `app/core/exporter.py` — تصدير JSON/CSV/Excel، و`pdf_report.py` لتقرير PDF،
+  و`anonymizer.py` للتجهيل
 - **لا تستورد من PyQt6** — مستقلة تماماً عن الواجهة
 
 ## 3. طبقة العمال (Workers)
 - `app/workers/` — كل عملية ثقيلة تجري في `QThread` منفصل
 - التواصل مع الـ UI عبر `pyqtSignal`/`pyqtSlot`
-- يضمن عدم تجميد الواجهة أثناء الاستيراد/التحليل/التدريب
+- `task_worker.py` لأي عملية واحدة بلا تقدّم (تقييم، تجهيز dataset، تصدير CVAT)
+- الخروج أثناء عمل: يُطلب الإيقاف وتُنتظر مهلة، ثم يُسأل المستخدم
 
 ## 4. طبقة التخزين (Storage)
 - `data/results.duckdb` — قاعدة البيانات الرئيسية
 - `data/videos/` — المقاطع المستوردة (أو symlinks)
 - `data/thumbnails/`, `data/frames/`, `data/annotations/` — أصول مساعدة
+
+## أسماء الفئات
+الكواشف تتعامل مع أسماء `DETECTION_CLASSES` وحدها. أسماء النموذج الجاهز (COCO)
+تُحوَّل عند الحفظ عبر `constants.canonical_class_name()` (مثل `car` ← `vehicle`).
+وكل كاشف يعلن `required_classes`، فلا يعمل على مقطع حلّله نموذج لا يعرفها.
+`tests/test_model_contract.py` يحرس هذا الاتفاق.
 
 ## القرارات المفتاحية
 - **DuckDB** بدلاً من SQLite/PostgreSQL: تحليلي سريع، لا يحتاج سيرفر، يقرأ Parquet مباشرة.

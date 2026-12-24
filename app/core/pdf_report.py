@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from html import escape
 from pathlib import Path
 from typing import Any, Final
@@ -277,12 +278,18 @@ def _wrap(text: str, font: str, size: float, width: float) -> list[str]:
     return [*lines, current] if current else lines
 
 
+_LRM: Final[str] = "\u200e"
+_LATIN_RUN = re.compile(r"[A-Za-z0-9][\w.\-]*", re.ASCII)
+
+
 def _shape(text: str) -> str:
     """يُعيد تشكيل النص العربي للعرض الصحيح في PDF."""
     try:
         from app.utils.arabic_utils import shape_for_pdf
 
-        return shape_for_pdf(text)
+        # علامة LRM قبل كل جزء لاتيني تبقي «3.mp4» متصلاً داخل النص العربي بدل
+        # أن يظهر «mp4.3». تُزال بعد الترتيب لأن الخط لا يرسمها.
+        return shape_for_pdf(_LATIN_RUN.sub(_LRM + r"\g<0>", text)).replace(_LRM, "")
     except Exception:  # noqa: BLE001
         return text
 

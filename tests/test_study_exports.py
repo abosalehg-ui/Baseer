@@ -129,3 +129,8 @@ def test_pdf_wraps_logical_text_and_survives_markup(tmp_path: Path) -> None:
     assert len(lines) > 1
     assert " ".join(lines) == "واحد اثنان ثلاثة أربعة خمسة"
     assert "".join(_wrap("x" * 80, "Helvetica", 9, 60)) == "x" * 80
+
+
+def test_pdf_keeps_latin_parts_of_arabic_names_in_order() -> None:
+    assert "3.mp4" in _shape("كاميرا الدائري 3.mp4")
+    assert _shape("VID_2026_6.mp4") == "VID_2026_6.mp4"

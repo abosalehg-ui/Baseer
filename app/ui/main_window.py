@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence
 from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
+    QMessageBox,
     QStatusBar,
     QTabWidget,
     QVBoxLayout,
@@ -156,32 +158,64 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         """يُنهي العمّال الجارية **ثم** يُغلق اتصال القاعدة المفرد.
 
-        ترك الاتصال مفتوحاً عند إغلاق مفاجئ كان يخلّف WAL بحالة وسطى — وهو
-        السيناريو الذي استلزم آلية التعافي في db.py. لكن إغلاقه **وعامل يعمل**
-        أسوأ: العامل يُنفّذ استعلامات على اتصال مُغلق، ويُدمَّر الـQThread وهو
-        يعمل. فنُلغي وننتظر أولاً (وننبّه المستخدم أن هذا ما يجري).
+        إغلاق القاعدة وعامل يعمل يعني استعلامات على اتصال مُغلق، فلو لم ينتهِ عامل
+        خلال المهلة (epoch تدريب، تجهيز dataset) يقرر المستخدم: ينتظر أو يخرج.
         """
-        try:
-            stopped = cancel_and_wait(self.background_handles())
-            if stopped:
-                status = self.statusBar()
-                if status is not None:
-                    status.showMessage(f"جارٍ إنهاء {stopped} عملية قبل الخروج...")
-                logger.info("أُنهيت %d عملية خلفية قبل الخروج", stopped)
-        except Exception:  # noqa: BLE001
-            logger.exception("تعذّر إنهاء العمليات الخلفية عند الخروج")
+        running = [h for h in self.background_handles() if h.is_running()]
+        if running:
+            self._show_status(f"جارٍ إنهاء {len(running)} عملية قبل الخروج...")
+            cancel_and_wait(running)
+            unfinished = [h for h in running if h.is_running()]
+            if unfinished and not self._confirm_forced_exit(len(unfinished)):
+                self._show_status("طُلب إيقاف العمليات الجارية — أعد الإغلاق بعد انتهائها")
+                event.ignore()
+                return
+            if unfinished:
+                self._force_exit()
+                return
+            logger.info("أُنهيت %d عملية خلفية قبل الخروج", len(running))
 
+        self._close_database()
+        super().closeEvent(event)
+
+    def _show_status(self, message: str) -> None:
+        """يكتب في شريط الحالة ويرسمه فوراً — ما بعده قد يحجز الـmain thread."""
+        status = self.statusBar()
+        if status is not None:
+            status.showMessage(message)
+            status.repaint()
+
+    def _confirm_forced_exit(self, count: int) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "عمليات لم تنتهِ",
+            f"ما زالت {count} عملية تعمل رغم طلب إيقافها.\n\n"
+            "الخروج الآن يقطعها ويضيع ما لم يُحفظ منها. هل تريد الخروج؟",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _close_database(self) -> None:
         try:
             from app.core.db import reset_database_singleton
 
             reset_database_singleton()
         except Exception:  # noqa: BLE001
             logger.exception("تعذّر إغلاق قاعدة البيانات عند الخروج")
-        super().closeEvent(event)
+
+    def _force_exit(self) -> None:
+        """يُنهي العملية وعاملٌ ما زال يعمل.
+
+        الخروج العادي يدمّر QThread وهو يعمل فينهار التطبيق برسالة خطأ من النظام،
+        لذلك نُغلق القاعدة والسجل بأنفسنا ثم ننهي العملية مباشرة.
+        """
+        logger.warning("خروج قسري وعمليات خلفية ما زالت تعمل")
+        self._close_database()
+        logging.shutdown()
+        os._exit(0)
 
     def _show_about(self) -> None:
-        from PyQt6.QtWidgets import QMessageBox
-
         QMessageBox.about(
             self,
             "عن بَصير",

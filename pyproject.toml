@@ -7,7 +7,7 @@ name = "baseer"
 version = "0.1.0"
 description = "نظام تحليل المخالفات المرورية من الفيديوهات — Local desktop application"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "AGPL-3.0-or-later" }
 authors = [
     { name = "Abdulkarim Al-Abboud" }
@@ -16,7 +16,6 @@ keywords = ["traffic", "violations", "computer-vision", "yolo", "arabic"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Operating System :: Microsoft :: Windows",
@@ -36,7 +35,7 @@ exclude = ["tests*", "scripts*"]
 # ============================================
 [tool.black]
 line-length = 100
-target-version = ["py310"]
+target-version = ["py311"]
 include = '\.pyi?$'
 
 # ============================================
@@ -44,7 +43,7 @@ include = '\.pyi?$'
 # ============================================
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = [
@@ -58,7 +57,7 @@ select = [
 ]
 ignore = [
     "E501",  # line too long — يتحكم به black
-    "UP042", # StrEnum يحتاج Python 3.11 — نحتفظ بـ (str, Enum) للتوافق
+    "UP042", # StrEnum يغيّر ناتج str(member) — نحتفظ بـ (str, Enum)
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -68,7 +67,7 @@ ignore = [
 # Mypy — التحقق من الأنواع
 # ============================================
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 strict = true
 warn_return_any = true
 warn_unused_configs = true
@@ -78,9 +77,7 @@ no_implicit_optional = true
 # ============================================
 # سياسة الأنواع بين الطبقات
 # ============================================
-# `app/core` و`app/utils` تعملان بـstrict كاملاً — وهناك تكتشف mypy أخطاء
-# حقيقية (كشفت مثلاً أن `datetime.UTC` غير موجود في Python 3.10 الذي يدّعي
-# المشروع دعمه).
+# `app/core` و`app/utils` تعملان بـstrict كاملاً.
 #
 # `app/ui` و`app/workers` تُستثنى من فئات أخطاء محددة لا من الفحص كله:
 # stubs الخاصة بـPyQt6 تُرجع `X | None` من كل وصول تقريباً

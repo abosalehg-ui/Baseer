@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 
 from PyQt6.QtCore import QDateTime, Qt
@@ -39,7 +40,7 @@ class RecordedAtDialog(QDialog):
 
         root = QVBoxLayout(self)
         hint = QLabel(
-            f"<b>{filename}</b><br>"
+            f"<b>{html.escape(filename)}</b><br>"
             "التاريخ يُستخدم في الرسوم الزمنية (توزيع الساعات والخريطة الحرارية). "
             "لحظة كل مخالفة تُحسب من هذا التاريخ + موضعها داخل المقطع.",
             self,

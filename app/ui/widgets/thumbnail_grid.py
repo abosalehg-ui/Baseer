@@ -1,9 +1,7 @@
 """شبكة عرض thumbnails مع تحميل الصور خارج الـmain thread.
 
-قراءة ملف JPEG وبناء `QPixmap` لكل بطاقة كانت تجري في الـmain thread، فمكتبة
-بـ500 مقطع = 500 قراءة قرص متزامنة تُجمّد الواجهة (رغم أن الصنف كان موصوفاً
-بأنه «تحميل كسول»). الآن تُعرض أيقونة مؤقتة فوراً وتُحمَّل الصور في
-`QThreadPool` ثم تُركَّب على البطاقات عند وصولها.
+تُعرض أيقونة مؤقتة فوراً، وتُحمَّل الصور في `QThreadPool` ثم تُركَّب على البطاقات
+عند وصولها، حتى لا تُجمّد مكتبة من مئات المقاطع الواجهة.
 """
 
 from __future__ import annotations
@@ -21,6 +19,9 @@ from PyQt6.QtWidgets import (
     QStyle,
     QWidget,
 )
+
+from app.constants import source_type_name
+from app.ui.display import isolate
 
 
 @dataclass(frozen=True)
@@ -132,9 +133,9 @@ class ThumbnailGrid(QListWidget):
 
     def _build_item(self, card: VideoCard) -> QListWidgetItem:
         item = QListWidgetItem()
-        label = f"{card.filename}\n{_format_duration(card.duration_sec)}"
+        label = f"{isolate(card.filename)}\n{_format_duration(card.duration_sec)}"
         if card.source_type:
-            label += f" • {card.source_type}"
+            label += f" • {source_type_name(card.source_type)}"
         item.setText(label)
         item.setData(Qt.ItemDataRole.UserRole, card.video_id)
         item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))

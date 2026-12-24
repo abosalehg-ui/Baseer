@@ -9,12 +9,18 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+import duckdb
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from app import __app_name_en__
-from app.config import ensure_anon_salt, ensure_directories, get_settings
+from app.config import (
+    ensure_anon_salt,
+    ensure_directories,
+    get_settings,
+    restrict_permissions,
+)
 from app.core.db import get_database
 from app.ui.main_window import MainWindow
 from app.ui.theme import apply_theme
@@ -46,19 +52,16 @@ def _configure_logging() -> None:
 
 def main() -> int:
     """يُشغّل التطبيق."""
-    _configure_logging()
     logger = logging.getLogger(__name__)
 
-    # ⚠️ ترتيب مقصود: `QApplication` **قبل** أي تهيئة قد تفشل.
-    # سابقاً كانت تهيئة القاعدة تسبق إنشاء التطبيق، فأي فشل (نسخة ثانية تحتفظ
-    # بالقفل، صلاحيات، قرص ممتلئ) يقتل العملية بـtraceback في stdout — وفي بناء
-    # PyInstaller بـ`console=False` لا يوجد stdout أصلاً، فالمستخدم ينقر
-    # الأيقونة ولا يحدث شيء إطلاقاً.
+    # ⚠️ ترتيب مقصود: `QApplication` **قبل** أي تهيئة قد تفشل (سجل، قاعدة، نافذة)،
+    # حتى يظهر سبب الفشل في رسالة. بناء PyInstaller بـ`console=False` لا stdout له.
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name_en__)
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
     try:
+        _configure_logging()
         settings = get_settings()
         ensure_directories(settings)
         # ملح تجهيل خاص بهذا التثبيت: مع الملح الافتراضي المنشور تكون رموز
@@ -68,33 +71,48 @@ def main() -> int:
         logger.info("بدء تشغيل بَصير — مسار البيانات: %s", settings.data_dir)
 
         db = get_database(settings)
+        restrict_permissions(settings.db_path)  # ملف جديد عند أول تشغيل
         logger.info("قاعدة البيانات جاهزة في %s — الجداول: %s", db.path, db.list_tables())
+
+        # الثيم يُطبَّق مرة واحدة على مستوى التطبيق من `BASEER_UI_THEME`
+        palette = apply_theme(app, settings.ui_theme)
+        logger.info("الثيم المُطبَّق: %s", palette.name)
+
+        icon = _load_app_icon()
+        if not icon.isNull():
+            app.setWindowIcon(icon)
+
+        if db.wal_backup is not None:
+            _warn_about_wal_recovery(db.wal_backup)
+        _warn_if_ffmpeg_missing(logger)
+
+        window = MainWindow()
+        if not icon.isNull():
+            window.setWindowIcon(icon)
+        window.show()
     except Exception as exc:  # noqa: BLE001
         logger.exception("فشل تهيئة التطبيق")
         _show_startup_error(exc)
         return 1
-
-    # الثيم يُطبَّق مرة واحدة على مستوى التطبيق من `BASEER_UI_THEME`
-    palette = apply_theme(app, settings.ui_theme)
-    logger.info("الثيم المُطبَّق: %s", palette.name)
-
-    icon = _load_app_icon()
-    if not icon.isNull():
-        app.setWindowIcon(icon)
-
-    _warn_if_ffmpeg_missing(logger)
-
-    window = MainWindow()
-    if not icon.isNull():
-        window.setWindowIcon(icon)
-    window.show()
     return app.exec()
+
+
+def _warn_about_wal_recovery(backup: Path) -> None:
+    """يُعلم المستخدم أن آخر ما كتبه قد لا يكون في القاعدة."""
+    QMessageBox.warning(
+        None,
+        "استُعيدت القاعدة بعد إغلاق غير سليم",
+        "<b>ملف السجل المؤقت للقاعدة تالف، ففُتحت القاعدة بدونه.</b><br><br>"
+        "قد تنقصها آخر التغييرات قبل الإغلاق (مراجعات أو استيراد أو تحليل). "
+        "راجع آخر ما عملت عليه وأعده إن لزم.<br><br>"
+        f"حُفظ الملف التالف في:<br><code>{html.escape(str(backup))}</code>",
+    )
 
 
 def _show_startup_error(exc: Exception) -> None:
     """يعرض سبب فشل الإقلاع في نافذة — لا في stdout الذي قد لا يوجد."""
     settings_hint = ""
-    if isinstance(exc, PermissionError | OSError):
+    if isinstance(exc, OSError | duckdb.IOException):
         settings_hint = (
             "<br><br><b>أسباب شائعة:</b><br>"
             "• نسخة أخرى من بَصير تعمل وتحتفظ بقفل القاعدة<br>"

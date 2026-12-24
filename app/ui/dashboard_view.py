@@ -19,24 +19,28 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from app.config import get_settings, is_default_anon_salt
-from app.constants import VIOLATION_ARABIC_NAMES, ReviewStatus, ViolationType
+from app.constants import (
+    VIOLATION_ARABIC_NAMES,
+    ReviewStatus,
+    ViolationType,
+    review_status_name,
+)
 from app.core.dashboard import DashboardKPIs, DashboardService
 from app.ui import theme
-from app.ui.widgets.stats_charts import make_bar_chart, make_heatmap, make_line_chart
+from app.ui.display import isolate
+from app.ui.widgets.charts_panel import ChartsPanel
 from app.workers.export_worker import ExportResult, ExportWorker
 from app.workers.runner import ThreadHandle, run_worker
 
 logger = logging.getLogger(__name__)
-
-ARABIC_WEEKDAYS = ["الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
 
 # سقف صفوف الجدول — يُعرض مع الإجمالي بدل بتر صامت
 VIOLATIONS_PAGE_SIZE = 500
@@ -72,14 +76,15 @@ class DashboardView(QWidget):
         # شريط التصدير
         root.addLayout(self._build_export_bar())
 
-        # القسم السفلي: رسوم + جدول المخالفات
-        splitter = QSplitter(Qt.Orientation.Vertical, self)
-        splitter.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        splitter.addWidget(self._build_charts_panel())
-        splitter.addWidget(self._build_violations_panel())
-        splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 3)
-        root.addWidget(splitter, stretch=1)
+        # الرسوم والمراجعة في تبويبين: تقاسُمهما الارتفاع على شاشة 768 كان يترك
+        # للجدول صفّين وللرسوم شريطاً لا يُقرأ.
+        self._charts = ChartsPanel(self._service, self)
+        self._charts_stale = True
+        self._sections = QTabWidget(self)
+        self._sections.addTab(self._charts, "الرسوم")
+        self._sections.addTab(self._build_violations_panel(), "المراجعة")
+        self._sections.currentChanged.connect(self._on_section_changed)
+        root.addWidget(self._sections, stretch=1)
 
     def _build_export_bar(self) -> QHBoxLayout:
         bar = QHBoxLayout()
@@ -97,14 +102,15 @@ class DashboardView(QWidget):
             self._export_buttons.append(button)
             bar.addWidget(button)
 
-        # تجهيل اللوحات عند التصدير — الدراسة الإحصائية لا تحتاج أرقام لوحات،
+        # التجهيل عند التصدير — الدراسة الإحصائية لا تحتاج أرقام لوحات،
         # وتصديرها يجعل الملف سجلاً شخصياً يربط مركبات محدَّدة بأوقات ومواقع.
-        self._anon_check = QCheckBox("تصدير مجهّل (إخفاء أرقام اللوحات)", self)
+        self._anon_check = QCheckBox("تصدير مجهّل (بلا لوحات ولا أسماء ملفات ولا ملاحظات)", self)
         self._anon_check.setChecked(True)
         self._anon_check.setToolTip(
             "يستبدل كل رقم لوحة برمز مستعار ثابت (PLATE-XXXXXXXXXX):\n"
             "تبقى إحصاءات «مخالفات نفس المركبة» ممكنة بلا كشف الهوية.\n"
-            "أزل التحديد فقط عند الحاجة الفعلية للأرقام."
+            "ويستبدل اسم الملف برقم المقطع، ويحذف الملاحظات.\n"
+            "أزل التحديد فقط عند الحاجة الفعلية لهذه البيانات."
         )
         self._anon_check.setAccessibleName("تفعيل تجهيل اللوحات عند التصدير")
         bar.addWidget(self._anon_check)
@@ -128,13 +134,6 @@ class DashboardView(QWidget):
         bar.addWidget(refresh_btn)
 
         return bar
-
-    def _build_charts_panel(self) -> QWidget:
-        panel = QWidget(self)
-        layout = QGridLayout(panel)
-        self._charts_container = panel
-        self._charts_layout = layout
-        return panel
 
     def _build_violations_panel(self) -> QWidget:
         panel = QWidget(self)
@@ -212,9 +211,12 @@ class DashboardView(QWidget):
         # الألوان من لوحة الثيم لا كـhex مكتوبة هنا، وكل تركيبة (نص/خلفية)
         # مضبوطة لتتجاوز حد WCAG AA — أبيض على البرتقالي كان 2.2:1.
         p = theme.active_palette()
+        violations_title = "إجمالي المخالفات"
+        if kpis.excluded_false_positives:
+            violations_title += f" (عدا {kpis.excluded_false_positives} كاذبة)"
         cards = [
             ("إجمالي المقاطع", str(kpis.total_videos), p.primary, p.on_primary),
-            ("إجمالي المخالفات", str(kpis.total_violations), p.danger, p.on_danger),
+            (violations_title, str(kpis.total_violations), p.danger, p.on_danger),
             (
                 "متوسط مخالفات/مقطع",
                 f"{kpis.avg_violations_per_video:.2f}",
@@ -266,56 +268,14 @@ class DashboardView(QWidget):
         return card
 
     def _refresh_charts(self) -> None:
-        # امسح القديم
-        while self._charts_layout.count():
-            item = self._charts_layout.takeAt(0)
-            if item and item.widget():
-                item.widget().deleteLater()
+        """يبني الرسوم الآن لو كانت ظاهرة، وإلا عند فتح تبويبها."""
+        self._charts_stale = self._sections.currentWidget() is not self._charts
+        if not self._charts_stale:
+            self._charts.refresh()
 
-        by_type = self._service.violations_by_type()
-        type_data = [
-            (VIOLATION_ARABIC_NAMES.get(ViolationType(t), t) if _safe_vt(t) else t, c)
-            for t, c in by_type
-        ]
-        self._charts_layout.addWidget(
-            make_bar_chart("المخالفات حسب النوع", type_data, self._charts_container), 0, 0
-        )
-
-        by_hour = self._service.violations_by_hour()
-        line_points = [(float(h), float(c)) for h, c in by_hour]
-        self._charts_layout.addWidget(
-            make_line_chart("المخالفات حسب ساعة اليوم", line_points, self._charts_container), 0, 1
-        )
-
-        # المخالفات المستثناة من الرسوم الزمنية تُعلَن صراحةً: «لا توجد بيانات»
-        # وعند المستخدم مئات المخالفات هو أسوأ مخرَج ممكن.
-        excluded = self._service.count_violations_without_time()
-        if excluded:
-            note = QLabel(
-                f"⚠️ {excluded} مخالفة مستثناة من الرسوم الزمنية: مقطعها بلا تاريخ تسجيل. "
-                "عيّنه من تبويب المكتبة («تاريخ التسجيل») لتدخل في التحليل الزمني.",
-                self._charts_container,
-            )
-            note.setWordWrap(True)
-            note.setProperty("role", "hint")
-            self._charts_layout.addWidget(note, 2, 0, 1, 2)
-
-        heatmap_data = self._service.violations_heatmap()
-        if heatmap_data:
-            matrix = [[heatmap_data.get((wd, h), 0) for h in range(24)] for wd in range(7)]
-            self._charts_layout.addWidget(
-                make_heatmap(
-                    "خريطة حرارية (أيام × ساعات)",
-                    matrix,
-                    row_labels=ARABIC_WEEKDAYS,
-                    col_labels=[str(h) for h in range(24)],
-                    parent=self._charts_container,
-                ),
-                1,
-                0,
-                1,
-                2,
-            )
+    def _on_section_changed(self, _index: int) -> None:
+        if self._charts_stale:
+            self._refresh_charts()
 
     def _refresh_violations(self) -> None:
         vtype = self._filter_type.currentData()
@@ -327,7 +287,7 @@ class DashboardView(QWidget):
         self._table.setRowCount(len(violations))
         for r, v in enumerate(violations):
             self._table.setItem(r, 0, QTableWidgetItem(str(v.id)))
-            self._table.setItem(r, 1, QTableWidgetItem(v.video_filename))
+            self._table.setItem(r, 1, QTableWidgetItem(isolate(v.video_filename)))
             self._table.setItem(r, 2, QTableWidgetItem(v.violation_type_ar))
             self._table.setItem(r, 3, QTableWidgetItem(f"{v.confidence:.2f}"))
             self._table.setItem(r, 4, QTableWidgetItem(v.license_plate or "—"))
@@ -397,6 +357,9 @@ class DashboardView(QWidget):
             logger.exception("فشل تحديث المراجعة")
             QMessageBox.critical(self, "فشل التحديث", str(exc))
             return
+        # الحكم بأنها كاذبة يُخرجها من المؤشرات والرسوم
+        self._refresh_kpis(self._service.get_kpis())
+        self._refresh_charts()
         self._refresh_violations()
 
     # ============================================
@@ -491,22 +454,14 @@ class DashboardView(QWidget):
         QMessageBox.critical(self, "فشل التصدير", message)
 
 
-def _safe_vt(value: str) -> bool:
-    try:
-        ViolationType(value)
-        return True
-    except ValueError:
-        return False
-
-
-_REVIEW_STATUS_LABELS: dict[str, str] = {
-    ReviewStatus.PENDING.value: "⏳ بانتظار المراجعة",
-    ReviewStatus.CONFIRMED.value: "✓ مؤكَّدة",
-    ReviewStatus.FALSE_POSITIVE.value: "✗ إيجابية كاذبة",
-    ReviewStatus.UNCERTAIN.value: "؟ غير مؤكدة",
+_REVIEW_STATUS_SYMBOLS: dict[str, str] = {
+    ReviewStatus.PENDING.value: "⏳",
+    ReviewStatus.CONFIRMED.value: "✓",
+    ReviewStatus.FALSE_POSITIVE.value: "✗",
+    ReviewStatus.UNCERTAIN.value: "؟",
 }
 
 
 def _review_status_label(status: str) -> str:
     """تسمية عربية + رمز لحالة المراجعة — معلومة لا تعتمد على اللون وحده."""
-    return _REVIEW_STATUS_LABELS.get(status, status)
+    return f"{_REVIEW_STATUS_SYMBOLS.get(status, '')} {review_status_name(status)}".strip()

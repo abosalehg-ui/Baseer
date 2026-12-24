@@ -886,3 +886,53 @@ def test_exports_directory_is_private(tmp_path: Path) -> None:
     )
     ensure_directories(settings)
     assert (settings.data_dir / "exports").stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("stage", ["_configure_logging", "MainWindow"])
+def test_main_reports_failures_outside_database_setup(
+    tmp_path: Path, monkeypatch, stage: str
+) -> None:
+    """فشل ملف السجل أو بناء النافذة يظهر في رسالة أيضاً."""
+    from types import SimpleNamespace
+
+    import app.main as main_module
+
+    def _boom(*_args: object) -> None:
+        raise PermissionError(stage)
+
+    shown: list[Exception] = []
+    app = SimpleNamespace(
+        setApplicationName=lambda _: None, setLayoutDirection=lambda _: None, exec=lambda: 0
+    )
+    settings = AppSettings(data_dir=tmp_path, db_path=tmp_path / "m.duckdb")
+    database = Database(settings.db_path)
+    monkeypatch.setattr(main_module, "QApplication", lambda _argv: app)
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(main_module, "get_database", lambda s=None: database)
+    monkeypatch.setattr(main_module, "ensure_anon_salt", lambda s=None: "salt")
+    monkeypatch.setattr(main_module, "apply_theme", lambda *_: SimpleNamespace(name="x"))
+    monkeypatch.setattr(main_module, "_load_app_icon", lambda: SimpleNamespace(isNull=lambda: True))
+    monkeypatch.setattr(main_module, "_warn_if_ffmpeg_missing", lambda _logger: None)
+    monkeypatch.setattr(main_module, "_configure_logging", lambda: None)
+    monkeypatch.setattr(main_module, "_show_startup_error", shown.append)
+    monkeypatch.setattr(main_module, stage, _boom)
+
+    try:
+        assert main_module.main() == 1
+    finally:
+        database.close()
+    assert str(shown[0]) == stage
+
+
+def test_startup_error_recognizes_locked_database(monkeypatch) -> None:
+    """DuckDB يرفع `IOException` (ليست `OSError`) لو كانت نسخة أخرى تعمل."""
+    import duckdb
+
+    import app.main as main_module
+
+    texts: list[str] = []
+    monkeypatch.setattr(main_module.QMessageBox, "critical", lambda *args: texts.append(args[-1]))
+    main_module._show_startup_error(duckdb.IOException("Conflicting lock is held"))
+    main_module._show_startup_error(ValueError("سبب آخر"))
+    assert "نسخة أخرى" in texts[0]
+    assert "نسخة أخرى" not in texts[1]

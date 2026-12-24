@@ -8,11 +8,31 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPen, QPixmap
+from PyQt6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import QWidget
 
 from app.ui import theme
 from app.utils.geometry import Point
+
+_ARROWS: dict[int, tuple[int, int]] = {
+    Qt.Key.Key_Left: (-1, 0),
+    Qt.Key.Key_Right: (1, 0),
+    Qt.Key.Key_Up: (0, -1),
+    Qt.Key.Key_Down: (0, 1),
+}
+
+
+def _is_shift(event: QKeyEvent) -> bool:
+    return bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
 
 
 class FrameCanvas(QWidget):
@@ -24,6 +44,14 @@ class FrameCanvas(QWidget):
         super().__init__(parent)
         self._image = image or QImage()
         self._points: list[Point] = []
+        # مؤشر لوحة المفاتيح بإحداثيات الصورة — يظهر عند التركيز فقط
+        self._cursor: Point | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("لوحة رسم النقاط")
+        self.setAccessibleDescription(
+            "الأسهم تحرّك المؤشر، وShift يحرّكه بكسلاً واحداً، وEnter يضيف نقطة، "
+            "وBackspace يتراجع عن آخر نقطة"
+        )
         self.setMinimumSize(320, 240)
         self.setMouseTracking(False)
 
@@ -96,6 +124,44 @@ class FrameCanvas(QWidget):
             self.points_changed.emit()
             self.update()
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if self._image.isNull():
+            super().keyPressEvent(event)
+            return
+        key = event.key()
+        if key in _ARROWS:
+            self._move_cursor(*_ARROWS[key], fine=_is_shift(event))
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.add_point_image_coords(*self._cursor_position())
+        elif key == Qt.Key.Key_Backspace:
+            self.undo_point()
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
+    def _cursor_position(self) -> Point:
+        if self._cursor is None:
+            self._cursor = (self._image.width() / 2, self._image.height() / 2)
+        return self._cursor
+
+    def _move_cursor(self, dx: int, dy: int, *, fine: bool) -> None:
+        step = 1.0 if fine else max(1.0, self._image.width() / 100)
+        x, y = self._cursor_position()
+        self._cursor = (
+            min(max(x + dx * step, 0.0), float(self._image.width())),
+            min(max(y + dy * step, 0.0), float(self._image.height())),
+        )
+        self.update()
+
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        self.update()
+
     def paintEvent(self, _event: object) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(theme.active_palette().canvas_bg))
@@ -109,7 +175,25 @@ class FrameCanvas(QWidget):
             )
             painter.drawPixmap(int(off_x), int(off_y), scaled)
             self._draw_points(painter, off_x, off_y, scale)
+            if self.hasFocus():
+                self._draw_cursor(painter, off_x, off_y, scale)
+        else:
+            painter.setPen(QColor(theme.active_palette().plot_fg))
+            painter.drawText(
+                self.rect(),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                "تعذّر عرض إطار من المقطع. تأكد أن ملف الفيديو في مكانه وقابل للقراءة.",
+            )
         painter.end()
+
+    def _draw_cursor(self, painter: QPainter, off_x: float, off_y: float, scale: float) -> None:
+        x, y = self._cursor_position()
+        cx, cy = int(off_x + x * scale), int(off_y + y * scale)
+        # أبيض بحدّ أسود: يُرى فوق أي صورة، بخلاف لون واحد من الثيم
+        for color, width in (("#000000", 5), ("#ffffff", 2)):
+            painter.setPen(QPen(QColor(color), width))
+            painter.drawLine(cx - 10, cy, cx + 10, cy)
+            painter.drawLine(cx, cy - 10, cx, cy + 10)
 
     def _draw_points(self, painter: QPainter, off_x: float, off_y: float, scale: float) -> None:
         pen = QPen(QColor(theme.active_palette().danger))

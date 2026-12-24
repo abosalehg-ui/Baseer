@@ -5,16 +5,18 @@
 # بناءان في يومين مختلفين يُنتجان تطبيقين مختلفين، ولا يمكن معرفة ما شُحن
 # في مُثبِّت مُوزَّع — وهي مشكلة سلسلة توريد قبل أن تكون مشكلة هندسية.
 #
-# للبناء القابل لإعادة الإنتاج استخدم الملف المقفول:
-#     pip install -r requirements.lock
-# ولتحديثه بعد تعديل هذا الملف:
+# لا ملف مقفول للتطبيق الكامل: torch يأتي من فهرس CUDA يختلف باختلاف الجهاز.
+# المقفول هو تبعيات CI وحدها (requirements-ci.lock)، وبعد تعديل requirements-ci.txt:
 #     pip install pip-tools
-#     pip-compile --generate-hashes -o requirements.lock requirements.txt
+#     pip-compile --generate-hashes --strip-extras \
+#         --output-file=requirements-ci.lock requirements-ci.txt
 
 # AI / ML
 # ملاحظة: torch/torchvision يُثبَّتان يدوياً بفهرس CUDA (راجع README) — التثبيت من
 # PyPI هنا يسحب نسخة CPU. أبقيناهما مرجعاً للإصدار الأدنى.
-ultralytics>=8.4.163,<8.5          # ⚠️ AGPL-3.0 — راجع LICENSE و docs/licensing.md
+# ultralytics الأقدم من 8.4.193 يزيح رقم الإطار مع vid_stride، فتؤخذ صورة الدليل
+# واللوحة من إطار غير إطار المخالفة.
+ultralytics>=8.4.193,<8.5          # ⚠️ AGPL-3.0 — راجع LICENSE و docs/licensing.md
 torch>=2.14.0,<3
 torchvision>=0.29.0,<1
 # opencv-python فقط — لا تُضِف opencv-contrib-python معه (يتصادمان على مساحة cv2)
@@ -39,7 +41,7 @@ pyqtgraph>=0.13.0,<0.14
 # معالجة الفيديو
 ffmpeg-python>=0.2.0,<0.3
 scenedetect>=0.7.1,<0.8
-Pillow>=12.3.0,<13
+Pillow>=13,<14                     # يتطلّب Python 3.11+
 imagehash>=4.3.0,<5
 
 # النص العربي
@@ -55,7 +57,7 @@ python-dotenv>=1.0.0,<2
 pydantic>=2.13.4,<3
 pydantic-settings>=2.4.0,<3
 
-# قيود على تبعيات غير مباشرة بثغرات معروفة (يكشفها pip-audit في CI)
+# قيود على تبعيات غير مباشرة بثغرات معروفة (يكشفها pip-audit المجدول)
 click>=8.4.2,<9
 
 # أدوات التطوير (انظر أيضاً requirements-ci.txt)

@@ -39,7 +39,7 @@ def main() -> int:
     parser.add_argument(
         "--with-plates",
         action="store_true",
-        help="تصدير أرقام اللوحات كما هي (الافتراضي: مجهّلة برموز مستعارة)",
+        help="تصدير اللوحات وأسماء الملفات والملاحظات كما هي (الافتراضي: مجهّل)",
     )
     args = parser.parse_args()
 
@@ -47,7 +47,7 @@ def main() -> int:
     args.output.mkdir(parents=True, exist_ok=True)
 
     service = DashboardService()
-    # التجهيل هو الافتراضي: الدراسة الإحصائية لا تحتاج أرقام لوحات، وتصديرها
+    # التجهيل هو الافتراضي: الدراسة الإحصائية لا تحتاج بيانات شخصية، وتصديرها
     # يجعل الملف سجلاً شخصياً. `--with-plates` قرار صريح من المستخدم.
     anonymize = not args.with_plates
     study = build_study(service, anonymize=anonymize)

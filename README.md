@@ -15,7 +15,7 @@
 | 📚 **المكتبة** | استيراد drag & drop، thumbnails، فلاتر، PySceneDetect، إدارة التكرار |
 | 🏷️ **التصنيف** | pseudo-labeling بـ YOLOv8x، تصدير CVAT XML، تجهيز dataset YOLOv8 (70/20/10) |
 | 🧠 **التدريب** | fine-tune YOLOv8m، live logs، تقييم mAP لكل class |
-| 🚦 **التحليل** | 9 كواشف مخالفات تلقائية + إدخال يدوي (إضافة/تعديل/حذف) مع حفظ المخالفات اليدوية عند إعادة التحليل |
+| 🚦 **التحليل** | 9 كواشف مخالفات تلقائية + إدخال يدوي (إضافة/تعديل/حذف)؛ إعادة الاستخراج تحفظ اليدوي وكل ما رُوجِع |
 | 📊 **الداشبورد** | KPIs ملوّنة، رسوم تفاعلية (bar/line/heatmap)، مستعرض مخالفات بمراجعة، تصدير JSON/CSV/Excel/PDF عربي |
 
 ---
@@ -26,11 +26,11 @@
 
 | # | المخالفة | النوع | الكاشف | متطلبات |
 |---|----------|------|--------|---------|
-| 1 | 🚦 قطع الإشارة الحمراء | تلقائي | `RedLightDetector` | منطقة `stop_line` |
-| 2 | 🔄 السير بالاتجاه المعاكس | تلقائي | `WrongDirectionDetector` | عيّنة tracks ≥ 3 |
-| 3 | 🪖 عدم لبس الخوذة | تلقائي | `NoHelmetDetector` | — |
-| 4 | 🅿️ الوقوف الخاطئ | تلقائي | `IllegalParkingDetector` | منطقة `no_parking` |
-| 5 | ⤴️ التجاوز الخاطئ | تلقائي | `IllegalOvertakingDetector` | خط `lane_line_solid` |
+| 1 | 🚦 قطع الإشارة الحمراء | تلقائي | `RedLightDetector` | خط توقف (`stop_line`) + نموذج يعرف `red_light` |
+| 2 | 🔄 السير بالاتجاه المعاكس | تلقائي | `WrongDirectionDetector` | منطقة `lane_direction`، أو شارع باتجاه واحد (90% من المركبات فأكثر) |
+| 3 | 🪖 عدم لبس الخوذة | تلقائي | `NoHelmetDetector` | نموذج يعرف `helmet` (بعد fine-tune) |
+| 4 | 🅿️ الوقوف الخاطئ | تلقائي | `IllegalParkingDetector` | منطقة ممنوع الوقوف (`no_parking`) |
+| 5 | ⤴️ التجاوز الخاطئ | تلقائي | `IllegalOvertakingDetector` | خط مسار متصل (`lane_line_solid`) |
 | 6 | 🏎️ السرعة الزائدة | تلقائي | `SpeedingDetector` | معايرة `meters_per_px` |
 | 7 | 🛣️ عدم الالتزام بالمسار | تلقائي | `LaneKeepingDetector` | خطوط مسار (YOLO أو zones) |
 | 8 | 💡 إساءة استخدام أنوار التلاقي | تلقائي (heuristic) | `HighBeamDetector` | ملف فيديو + إطارات ليلية |
@@ -39,10 +39,13 @@
 
 **ملاحظات تقنية:**
 
+- **النموذج الجاهز لا يكفي لكل الكواشف**: `yolov8x.pt` مدرَّب على COCO، فلا يعرف الخوذة ولا لون الإشارة. الكاشف الذي تنقصه فئة أو منطقة أو معايرة **يتعطّل ويظهر سببه** في عمود «الجاهزية» بدل أن يعطي نتيجة خاطئة.
+- **الاتجاه المعاكس**: ارسم المسار بنوع «اتجاه السير»، وأول نقطتين هما الاتجاه المسموح (من ← إلى). بلا منطقة يعمل الكاشف فقط إذا سار 90% من المركبات في اتجاه واحد، فلا يُخالِف نصف الشارع ذي الاتجاهين.
 - **عدم الالتزام بالمسار**: يقيس "التطفل" المستمر على خط مسار عبر قص قطعة-bbox (Liang–Barsky) لمدة ≥ 2 ثانية — مختلف عن التجاوز الذي يكشف عبور مرة واحدة لخط متصل.
 - **المسافة الآمنة**: يستخدم Time-to-Collision (TTC) + قاعدة نصف السرعة، مع اقتران المركبات في نفس المسار (x-tolerance) وتجاهل التوقف عند الإشارات (`< 15 km/h`).
 - **إساءة الأنوار** (heuristic — المرحلة 1): يكشف الإطارات الليلية (HSV mean V) ثم البقع البيضاء المشبعة في منطقة المصابيح، ويوسَم في الملاحظات بـ `[heuristic]` للمراجعة البشرية. المرحلة 2 (مستقبلية) تستبدل هذا بفئة YOLO `high_beam_on` مدرَّبة.
-- **التدخل البشري**: المخالفات اليدوية تُحفظ بـ `source='manual'` و `notes='[manual] ...'` ولا تُحذف عند إعادة التحليل بفضل شرط `AND source='auto'` في DELETE.
+- **التدخل البشري**: المخالفات اليدوية تُحفظ بـ `source='manual'` و `notes='[manual] ...'` ولا تُحذف عند إعادة الاستخراج. وكذلك كل مخالفة تلقائية حكمت عليها (مؤكدة/كاذبة/غير مؤكدة): يُستبدَل ما لم يُراجَع فقط، وبعد تأكيد يذكر العدد.
+- **المؤشرات والرسوم وتقرير PDF تستثني الإيجابيات الكاذبة** وتذكر عددها. أما صفوف CSV وExcel وJSON فتبقى كلها مع عمود الحالة.
 
 ### مراجع GitHub المفتوحة المستفاد منها
 
@@ -60,9 +63,8 @@
 | المكوّن | الإصدار الأدنى |
 |--------|---------------|
 | نظام التشغيل | Windows 11 (Linux/macOS مدعوم تجريبياً) |
-| Python | 3.10.x أو أحدث (3.11/3.12 مدعومة) |
-| NVIDIA Driver | ≥ 550 |
-| CUDA Toolkit | 12.4+ |
+| Python | 3.11 (المفحوص في CI) أو 3.12 |
+| NVIDIA Driver | ≥ 560 (لفهرس `cu126`) أو ≥ 580 (لـ`cu130`). بلا كرت NVIDIA يعمل على المعالج ببطء |
 | FFmpeg | في `PATH` (يُستعمل لاستخراج البيانات الوصفية والـ thumbnails) |
 | Docker Desktop | للـ CVAT (التصنيف اليدوي) |
 
@@ -90,8 +92,10 @@ python -m venv .venv
 ### 3️⃣ تثبيت PyTorch مع CUDA
 
 ```powershell
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 ```
+
+حزم PyTorch تحمل مكتبات CUDA معها، فلا تحتاج تثبيت CUDA Toolkit. لتعريف 580 أو أحدث يمكنك استعمال `cu130`.
 
 ### 4️⃣ تثبيت باقي التبعيات
 
@@ -110,7 +114,7 @@ copy .env.example .env
 
 ```powershell
 python scripts/download_models.py
-# يُنزّل YOLOv8x.pt و YOLOv8m.pt إلى models/pretrained/
+# يُنزّل yolov8x.pt و yolov8m.pt إلى models/pretrained/ ويطابق بصمتيهما
 ```
 
 ### 7️⃣ (اختياري) تشغيل CVAT للتصنيف اليدوي
@@ -159,13 +163,13 @@ python -m pytest --cov=app --cov-report=term
 python -m pytest tests/test_rules.py -v
 ```
 
-**391 اختباراً** تمر في ~11 ثانية بدون GPU ولا ultralytics، بتغطية **73%**:
+**449 اختباراً** تمر بدون GPU ولا ultralytics، بتغطية **83%**:
 
 | الطبقة | التغطية |
 |--------|---------|
-| `app/core/` | ~90% |
-| `app/utils/` | ~85% |
-| `app/ui/` + `app/workers/` | ~55% (ودجات حقيقية بـ`QT_QPA_PLATFORM=offscreen`) |
+| `app/core/` | ~91% |
+| `app/utils/` | ~93% |
+| `app/ui/` + `app/workers/` | ~73% (ودجات حقيقية بـ`QT_QPA_PLATFORM=offscreen`) |
 
 يشمل ذلك **اختبار قبول E2E** (`tests/test_e2e_pipeline.py`) يمشي المسار الكامل
 استيراد → استدلال → استخراج → تصدير بمكوّنات محقونة، ويمنع تكرار فجوات التكامل.
@@ -187,15 +191,16 @@ baseer/
 │   │   ├── dashboard_view.py
 │   │   ├── dialogs/           # manual_violation, evidence, zone_editor,
 │   │   │                      # duplicates, recorded_at
-│   │   └── widgets/           # thumbnail_grid, video_player, stats_charts, frame_canvas
+│   │   └── widgets/           # thumbnail_grid, video_player, charts_panel, stats_charts, frame_canvas
 │   │
 │   ├── core/                  # المنطق التطبيقي (لا يستورد PyQt6)
-│   │   ├── db.py              # DuckDB connection + 7 جداول + ترحيل source/manual_user
+│   │   ├── db.py              # DuckDB connection + 8 جداول + ترحيلات مرقّمة
 │   │   ├── library.py         # استيراد، dedup، metadata
 │   │   ├── annotator.py       # CVAT XML export
-│   │   ├── dataset.py         # CVAT YOLO → YOLOv8 (70/20/10)
+│   │   ├── dataset.py         # CVAT YOLO → YOLOv8 (70/20/10، المقطع كله في قسم واحد)
 │   │   ├── trainer.py         # YOLOv8 fine-tuning (mockable)
-│   │   ├── analyzer.py        # inference + ByteTrack + extract_violations
+│   │   ├── analyzer.py        # حفظ الكشوفات + extract_violations
+│   │   ├── inference.py       # تشغيل YOLO + ByteTrack (تقدّم وإيقاف داخل المقطع)
 │   │   ├── rules.py           # pipeline الكواشف + إعادة تصدير
 │   │   ├── violations.py      # Base/Zone/Track + مساعدات مشتركة
 │   │   ├── detectors/         # 9 كواشف، كل واحد في ملف
@@ -207,7 +212,9 @@ baseer/
 │   │   ├── ocr.py             # PaddleOCR + تطبيع لوحات سعودية
 │   │   ├── error_analysis.py  # تحديد classes ضعيفة + توصيات
 │   │   ├── dashboard.py       # KPIs + تجميعات للداشبورد
-│   │   └── exporter.py        # JSON / CSV / Excel / PDF عربي
+│   │   ├── exporter.py        # JSON / CSV / Excel
+│   │   ├── pdf_report.py      # تقرير PDF عربي
+│   │   └── anonymizer.py      # تجهيل اللوحات والأسماء والملاحظات
 │   │
 │   ├── workers/               # كل عملية ثقيلة في QThread (عبر runner.run_worker)
 │   │   ├── runner.py          # نمط موحّد + إلغاء وانتظار عند الخروج
@@ -215,6 +222,7 @@ baseer/
 │   │   ├── inference_worker.py
 │   │   ├── extract_worker.py
 │   │   ├── export_worker.py
+│   │   ├── task_worker.py     # تقييم / تجهيز dataset / تصدير CVAT
 │   │   └── training_worker.py
 │   │
 │   ├── utils/
@@ -241,6 +249,8 @@ baseer/
 │
 ├── scripts/                   # CLI tools
 │   ├── download_models.py
+│   ├── define_zones.py
+│   ├── calibrate.py
 │   ├── setup_cvat.ps1
 │   ├── prepare_dataset.py
 │   ├── train.py
@@ -258,7 +268,7 @@ baseer/
 │   └── reviews/               # مراجعات المستودع وخطط الإصلاح
 │
 ├── tests/                     # مجموعة الاختبارات (العدد في جدول «معايير الجودة»)
-└── .github/workflows/ci.yml   # ruff + black + check_structure + mypy + pytest + pip-audit
+└── .github/workflows/         # ci (ruff, black, check_structure, mypy, pytest) + dependency-audit
 ```
 
 ---
@@ -278,7 +288,7 @@ baseer/
         ↓
 6. تحليل أخطاء النموذج → إعادة تدريب → baseer-v2
         ↓
-7. استخراج المخالفات لكل المقاطع (تبويب التحليل)
+7. استخراج المخالفات (تبويب التحليل)
         ↓
 8. مراجعة + تصدير الدراسة (تبويب الداشبورد)
 ```
@@ -293,7 +303,7 @@ baseer/
 # تنزيل النماذج الجاهزة
 python scripts/download_models.py
 
-# تعريف مناطق مقطع (خط توقف، ممنوع الوقوف، خط مسار) — يفكّ حصار كواشف المناطق
+# تعريف مناطق مقطع (خط توقف، ممنوع الوقوف، خط مسار، اتجاه السير) — يفكّ حصار كواشف المناطق
 python scripts/define_zones.py --video-id 3 --zones zones.json
 python scripts/define_zones.py --video-id 3 --list
 
@@ -322,15 +332,15 @@ python scripts/export_study.py --format all --output data/exports
 
 | المعيار | الحالة |
 |--------|--------|
-| اختبارات وحدة | **391** نجاح (تغطية 73%) |
+| اختبارات وحدة | **449** نجاح (تغطية 83%) |
 | Ruff (lint) | نظيف 100% |
 | Black (format) | منسّق (الإصدار مثبَّت في CI ويُحدَّث عبر Dependabot) |
 | حدود حجم الملفات والدوالّ | ✅ **مفروضة في CI** عبر `scripts/check_structure.py` |
 | لا I/O ثقيل في main thread | ✅ (العمليات الطويلة → QThread، الصور المصغّرة → QThreadPool، التبويبات تُبنى كسولاً) |
 | Core بدون PyQt | ✅ (`app/core/` لا يستورد من Qt) |
 | فحص الأنواع (mypy) | ✅ يعمل في CI على `app/` |
-| فحص ثغرات التبعيات | ✅ `pip-audit` في CI + Dependabot أسبوعي |
-| سلامة النماذج | ✅ بصمة مجاورة تُطابَق عند كل تحميل (`app/core/model_integrity.py`) |
+| فحص ثغرات التبعيات | ✅ `pip-audit` أسبوعياً يفتح issue عند أي ثغرة + Dependabot شهري |
+| سلامة النماذج | ✅ بصمات مثبَّتة في سكربت التنزيل، وبصمة مجاورة تُطابَق عند كل تحميل (`app/core/model_integrity.py`) |
 | تنقية مخرجات الجداول | ✅ تعطيل تقييم الصيغ في CSV/Excel (`exporter.sanitize_cell`) |
 | تباين الألوان WCAG AA | ✅ مُختبَر آلياً لكل تركيبة في `app/ui/theme.py` |
 
@@ -353,7 +363,7 @@ main           ← الإصدار المستقر
 claude/phase-* ← فروع التطوير (تُحذف بعد الدمج)
 ```
 
-كل PR يُشغّل CI تلقائياً: **ruff → black → pytest**.
+كل PR يُشغّل CI تلقائياً: **ruff → black → check_structure → mypy → pytest**.
 
 ---
 
@@ -366,8 +376,8 @@ claude/phase-* ← فروع التطوير (تُحذف بعد الدمج)
 | السؤال | الجواب |
 |--------|--------|
 | أين تُخزَّن؟ | محلياً فقط: `data/results.duckdb` (أو `%LOCALAPPDATA%\Baseer` في النسخة المحزومة). لا يُرسَل شيء لأي خادم. |
-| هل هي مشفَّرة؟ | **لا** — الملف بصلاحيات نظام التشغيل الافتراضية. لا تضع القاعدة على تخزين مشترك. |
-| ماذا يُصدَّر؟ | التصدير **مجهّل افتراضياً**: كل لوحة تُستبدَل برمز ثابت `PLATE-XXXXXXXXXX`. أزل تحديد «تصدير مجهّل» فقط عند حاجة فعلية للأرقام (أو مرّر `--with-plates` في `scripts/export_study.py`). |
+| هل هي مشفَّرة؟ | **لا**. على Linux/macOS تُضيَّق صلاحيات القاعدة ومجلد التصدير إلى مستخدمك وحده؛ على Windows ترث صلاحيات المجلد. لا تضع القاعدة على تخزين مشترك. |
+| ماذا يُصدَّر؟ | التصدير **مجهّل افتراضياً**: كل لوحة تُستبدَل برمز ثابت `PLATE-XXXXXXXXXX`، واسم الملف برقم المقطع، وتُحذف الملاحظات. أزل تحديد «تصدير مجهّل» فقط عند حاجة فعلية لها (أو مرّر `--with-plates` في `scripts/export_study.py`). |
 | هل الرمز قابل للعكس؟ | لا. ويمكن تغيير الملح بـ`BASEER_ANON_SALT` لفصل الدراسات عن بعضها. |
 | ماذا يعني حذف مقطع؟ | تُحذف سجلات القاعدة والصورة المصغّرة. **ملف الفيديو الأصلي يبقى على القرص** — احذفه يدوياً إن أردت إزالة محتواه فعلياً. |
 | من سجّل هذه المخالفة اليدوية؟ | العمود `manual_user` يحفظ اسم مستخدم نظام التشغيل. ⚠️ **ليست هوية مُصادَقاً عليها** — التطبيق بلا نظام دخول والقيمة قابلة للانتحال. تُستخدم كأثر تشغيلي لا كإثبات. |

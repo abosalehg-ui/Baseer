@@ -20,12 +20,13 @@ from PyQt6.QtWidgets import (
 )
 
 from app.config import get_settings
-from app.constants import VIOLATION_ARABIC_NAMES, ViolationType
+from app.constants import video_status_name, violation_type_name
 from app.core.analyzer import AnalyzerService
 from app.core.dashboard import DashboardService
 from app.core.library import LibraryService
 from app.core.readiness import VideoReadiness
 from app.ui.dialogs import ManualViolationDialog
+from app.ui.display import isolate
 from app.workers.extract_worker import ExtractReport, ExtractWorker
 from app.workers.runner import ThreadHandle, run_worker
 
@@ -54,24 +55,16 @@ def _stretch_text_columns(table: QTableWidget, *, text_columns: tuple[int, ...])
         header.setSectionResizeMode(col, mode)
 
 
-def _violation_type_label(value: str) -> str:
-    """الاسم العربي لنوع المخالفة، أو الرمز كما هو لو غير معروف."""
-    try:
-        return VIOLATION_ARABIC_NAMES[ViolationType(value)]
-    except (KeyError, ValueError):
-        return value
-
-
 def _readiness_item(readiness: VideoReadiness | None) -> QTableWidgetItem:
     """خلية عمود «الجاهزية» مع tooltip يسمّي الكواشف المعطّلة وسببها."""
     if readiness is None:  # صف حُذف بين الاستعلامين
         return QTableWidgetItem("—")
     item = QTableWidgetItem(readiness.summary)
     blocked = readiness.blocked_detectors
+    sections = [("كواشف معطّلة", blocked), ("كواشف بشروط", readiness.limited_detectors)]
     item.setToolTip(
-        "كواشف معطّلة:\n• " + "\n• ".join(blocked)
-        if blocked
-        else "كل المتطلبات متوفّرة — لا كواشف معطّلة"
+        "\n\n".join(f"{title}:\n• " + "\n• ".join(names) for title, names in sections if names)
+        or "كل المتطلبات متوفّرة — لا كواشف معطّلة"
     )
     return item
 
@@ -114,7 +107,7 @@ class AnalysisView(QWidget):
 
     def _build_toolbar(self) -> QHBoxLayout:
         bar = QHBoxLayout()
-        self._run_btn = QPushButton("استخراج المخالفات لكل المقاطع", self)
+        self._run_btn = QPushButton("استخراج مخالفات الكل", self)
         self._run_btn.clicked.connect(self._on_extract_all)
         bar.addWidget(self._run_btn)
 
@@ -210,14 +203,14 @@ class AnalysisView(QWidget):
     # ============================================
     def refresh(self) -> None:
         rows = self._library.video_summaries()
-        # استعلام مجمَّع واحد بدل خمس عمليات I/O لكل صف في الـmain thread:
-        # مكتبة 500 مقطع كانت تعني ~2500 استعلام + 500 stat عند كل تحديث.
+        # استعلام مجمَّع واحد بدل خمس عمليات I/O لكل صف في الـmain thread
         readiness = self._service.readiness_bulk([int(r[0]) for r in rows])
         self._table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            for c, val in enumerate(row):
+        for r, (vid, filename, status, detections, violations) in enumerate(rows):
+            cells = (vid, isolate(filename), video_status_name(status), detections, violations)
+            for c, val in enumerate(cells):
                 self._table.setItem(r, c, QTableWidgetItem(str(val)))
-            self._table.setItem(r, 5, _readiness_item(readiness.get(int(row[0]))))
+            self._table.setItem(r, 5, _readiness_item(readiness.get(vid)))
         self._refresh_summary()
 
     def _refresh_summary(self) -> None:
@@ -228,8 +221,8 @@ class AnalysisView(QWidget):
         for r, row in enumerate(rows):
             cells = (
                 str(row.id),
-                row.video_filename,
-                _violation_type_label(row.violation_type),
+                isolate(row.video_filename),
+                violation_type_name(row.violation_type),
                 str(row.start_ms),
                 str(row.end_ms),
                 row.license_plate,
@@ -270,6 +263,8 @@ class AnalysisView(QWidget):
         if self._extract is not None and self._extract.is_running():
             QMessageBox.information(self, "العملية تعمل", "هناك عملية استخراج جارية.")
             return
+        if not self._confirm_replacing(ids):
+            return
         self._progress.setVisible(True)
         self._progress.setRange(0, len(ids))
         self._progress.setValue(0)
@@ -285,6 +280,19 @@ class AnalysisView(QWidget):
             on_failed=self._on_failed,
             signal_bindings={"progress": self._on_progress},
         )
+
+    def _confirm_replacing(self, ids: list[int]) -> bool:
+        """يطلب تأكيداً لو كان الاستخراج سيستبدل مخالفات سابقة."""
+        replaced, kept = self._service.count_auto_violations(ids)
+        if not replaced:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "استبدال مخالفات سابقة؟",
+            f"ستُستبدَل {replaced} مخالفة تلقائية لم تُراجَع بعد في {len(ids)} مقطع.\n"
+            f"تبقى كما هي: {kept} مخالفة راجعتها، وكل المخالفات اليدوية.",
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _on_stop_extraction(self) -> None:
         """يطلب إيقاف الاستخراج — يتوقف بعد المقطع الجاري."""
@@ -419,8 +427,7 @@ class AnalysisView(QWidget):
     def _seed_time_ms(self) -> int | None:
         """وقت ابتدائي مقترح لمخالفة جديدة: بداية المخالفة المختارة إن وُجدت.
 
-        سابقاً كان الحوار يُمرَّر 0 دائماً بينما يعرض زر «الوقت الحالي» —
-        زر يعيد الصفر أبداً. الآن يظهر الزر فقط حين يوجد وقت حقيقي يقترحه.
+        `None` يخفي زر «الوقت الحالي» في الحوار: لا وقت حقيقي يقترحه.
         """
         selection = (
             self._violations_table.selectionModel().selectedRows()

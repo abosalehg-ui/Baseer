@@ -99,15 +99,20 @@ def _parse_fps(rate: str | None) -> float | None:
 
 
 def _parse_recorded_at(tags: dict[str, Any]) -> datetime | None:
-    """يستخرج وقت التسجيل من tags الفيديو."""
+    """يستخرج وقت التسجيل من tags الفيديو **بتوقيت الجهاز** وبلا منطقة زمنية.
+
+    الكاميرات تكتب UTC غالباً، وعمود `recorded_at` بلا منطقة؛ لو خُزّن كما هو
+    لانزاحت «ساعات الذروة» ثلاث ساعات في السعودية.
+    """
     candidates = ("creation_time", "com.apple.quicktime.creationdate", "date")
     for key in candidates:
         raw = tags.get(key)
         if not raw:
             continue
         try:
-            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except (ValueError, AttributeError):
+            moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return moment.astimezone().replace(tzinfo=None) if moment.tzinfo else moment
+        except (ValueError, AttributeError, OverflowError, OSError):
             continue
     return None
 

@@ -5,7 +5,9 @@ from __future__ import annotations
 import html
 import logging
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -26,12 +28,19 @@ from PyQt6.QtWidgets import (
 )
 
 from app.config import get_settings
-from app.constants import DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_IOU_THRESHOLD
+from app.constants import (
+    DEFAULT_CONFIDENCE_THRESHOLD,
+    DEFAULT_IOU_THRESHOLD,
+    video_status_name,
+)
 from app.core.analyzer import AnalysisConfig, AnalyzerService
 from app.core.annotator import AnnotatorService
+from app.core.dataset import DatasetReport, DatasetService
 from app.core.library import LibraryService
+from app.ui.display import isolate
 from app.workers.inference_worker import InferenceReport, InferenceWorker
 from app.workers.runner import ThreadHandle, run_worker
+from app.workers.task_worker import TaskWorker
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +56,13 @@ class AnnotatorView(QWidget):
         # قراءات الجدول عبر الخدمة لا عبر `_db` الخاص بها
         self._library = LibraryService()
         self._inference: ThreadHandle | None = None
+        self._task: ThreadHandle | None = None  # تصدير CVAT أو تجهيز dataset
         self._build_ui()
         self.refresh()
 
     def background_handles(self) -> list[ThreadHandle]:
         """مقابض العمّال الجارية — يقرأها `MainWindow.closeEvent` قبل إغلاق القاعدة."""
-        return [self._inference] if self._inference is not None else []
+        return [h for h in (self._inference, self._task) if h is not None]
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -109,7 +119,7 @@ class AnnotatorView(QWidget):
         actions.addWidget(self._run_btn)
 
         self._stop_btn = QPushButton("⏹ إيقاف", self)
-        self._stop_btn.setToolTip("إيقاف الاستدلال بعد المقطع الحالي")
+        self._stop_btn.setToolTip("إيقاف الاستدلال فوراً — لا تُحفظ نتيجة المقطع الجاري")
         self._stop_btn.setAccessibleName("إيقاف الاستدلال")
         self._stop_btn.setEnabled(False)
         self._stop_btn.clicked.connect(self._on_stop_inference)
@@ -127,9 +137,9 @@ class AnnotatorView(QWidget):
         refresh_btn.clicked.connect(self.refresh)
         actions.addWidget(refresh_btn)
 
-        prepare_btn = QPushButton("تجهيز Dataset (YOLOv8)", self)
-        prepare_btn.clicked.connect(self._on_prepare_dataset)
-        actions.addWidget(prepare_btn)
+        self._prepare_btn = QPushButton("تجهيز Dataset (YOLOv8)", self)
+        self._prepare_btn.clicked.connect(self._on_prepare_dataset)
+        actions.addWidget(self._prepare_btn)
 
         actions.addStretch()
         root.addLayout(actions)
@@ -171,8 +181,8 @@ class AnnotatorView(QWidget):
         self._table.setRowCount(len(rows))
         for r, (vid, filename, status, detections, _violations) in enumerate(rows):
             self._table.setItem(r, 0, QTableWidgetItem(str(vid)))
-            self._table.setItem(r, 1, QTableWidgetItem(filename))
-            self._table.setItem(r, 2, QTableWidgetItem(status))
+            self._table.setItem(r, 1, QTableWidgetItem(isolate(filename)))
+            self._table.setItem(r, 2, QTableWidgetItem(video_status_name(status)))
             self._table.setItem(r, 3, QTableWidgetItem(str(detections)))
 
     # ============================================
@@ -212,7 +222,7 @@ class AnnotatorView(QWidget):
 
     def _start_inference(self, video_ids: list[int], config: AnalysisConfig) -> None:
         self._progress.setVisible(True)
-        self._progress.setRange(0, len(video_ids))
+        self._progress.setRange(0, 0)
         self._progress.setValue(0)
         self._status_label.setText(f"بدء استدلال على {len(video_ids)} مقطع...")
         self._stop_btn.setEnabled(True)
@@ -223,18 +233,27 @@ class AnnotatorView(QWidget):
             parent=self,
             on_finished=self._on_inference_finished,
             on_failed=self._on_inference_failed,
-            signal_bindings={"progress": self._on_inference_progress},
+            signal_bindings={
+                "progress": self._on_inference_progress,
+                "frame_progress": self._on_frame_progress,
+            },
         )
 
     def _on_stop_inference(self) -> None:
-        """يطلب إيقاف الاستدلال — يتوقف بعد المقطع الجاري."""
+        """يطلب إيقاف الاستدلال — يتوقف عند الإطار التالي."""
         if self._inference is not None and self._inference.cancel():
             self._stop_btn.setEnabled(False)
-            self._status_label.setText("جارٍ الإيقاف بعد المقطع الحالي...")
+            self._status_label.setText("جارٍ الإيقاف...")
 
     def _on_inference_progress(self, current: int, total: int, video_id: int) -> None:
-        self._progress.setValue(current)
+        # الشريط يخصّ إطارات المقطع الجاري؛ ترتيب المقطع في النص
+        self._progress.setRange(0, 0)
         self._status_label.setText(f"({current}/{total}) تحليل المقطع #{video_id}...")
+
+    def _on_frame_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            self._progress.setRange(0, total)
+            self._progress.setValue(done)
 
     def _on_inference_finished(self, report: object) -> None:
         self._progress.setVisible(False)
@@ -280,18 +299,47 @@ class AnnotatorView(QWidget):
         if not ids:
             QMessageBox.information(self, "لا توجد مقاطع", "لا توجد مقاطع لها pseudo-labels.")
             return
-        try:
-            paths = self._annotator.export_batch_pseudo_labels(ids)
-            self._status_label.setText(f"صُدِّرت {len(paths)} ملفات XML")
-            QMessageBox.information(
-                self,
-                "تم التصدير",
-                f"صُدِّرت {len(paths)} ملف XML في:\n"
-                f"{self._settings.data_dir / 'annotations' / 'raw'}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("فشل التصدير")
-            QMessageBox.critical(self, "فشل التصدير", str(exc))
+        self._start_task(
+            lambda: self._annotator.export_batch_pseudo_labels(ids),
+            f"جارٍ تصدير {len(ids)} مقطع إلى CVAT XML...",
+            self._on_cvat_exported,
+        )
+
+    def _on_cvat_exported(self, paths: object) -> None:
+        self._end_task()
+        count = len(paths) if isinstance(paths, list) else 0
+        self._status_label.setText(f"صُدِّرت {count} ملفات XML")
+        QMessageBox.information(
+            self,
+            "تم التصدير",
+            f"صُدِّرت {count} ملف XML في:\n{self._settings.data_dir / 'annotations' / 'raw'}",
+        )
+
+    # ============================================
+    # عمليات طويلة خارج الـmain thread
+    # ============================================
+    def _start_task(
+        self, task: Callable[[], object], message: str, on_finished: Callable[[Any], None]
+    ) -> None:
+        if self._task is not None and self._task.is_running():
+            QMessageBox.information(self, "العملية تعمل", "انتظر انتهاء العملية الحالية.")
+            return
+        self._export_btn.setEnabled(False)
+        self._prepare_btn.setEnabled(False)
+        self._status_label.setText(message)
+        self._task = run_worker(
+            TaskWorker(task), parent=self, on_finished=on_finished, on_failed=self._on_task_failed
+        )
+
+    def _end_task(self) -> None:
+        self._task = None
+        self._export_btn.setEnabled(True)
+        self._prepare_btn.setEnabled(True)
+
+    def _on_task_failed(self, message: str) -> None:
+        self._end_task()
+        self._status_label.setText("فشلت العملية")
+        QMessageBox.critical(self, "فشلت العملية", message)
 
     def _on_open_cvat(self) -> None:
         """يفتح CVAT في المتصفح — بعد التحقق من أن الرابط http(s) فقط.
@@ -312,8 +360,6 @@ class AnnotatorView(QWidget):
 
     def _on_prepare_dataset(self) -> None:
         """يُجهّز dataset YOLOv8 من مجلد reviewed."""
-        from app.core.dataset import DatasetService
-
         source = QFileDialog.getExistingDirectory(
             self,
             "اختر مجلد التصنيفات المُراجَعة (CVAT YOLO export)",
@@ -336,13 +382,15 @@ class AnnotatorView(QWidget):
             )
             return
 
-        try:
-            report = DatasetService().prepare(source, output, overwrite=True)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("فشل تجهيز الـ dataset")
-            QMessageBox.critical(self, "فشل التجهيز", str(exc))
-            return
+        self._start_task(
+            lambda: DatasetService().prepare(source, output, overwrite=True),
+            "جارٍ تجهيز الـ dataset...",
+            self._on_dataset_ready,
+        )
 
+    def _on_dataset_ready(self, report: DatasetReport) -> None:
+        self._end_task()
+        output = self._settings.data_dir / "dataset"
         msg_lines = [
             f"إجمالي العينات: {report.total_samples}",
             f"train: {report.train_count}  •  val: {report.val_count}  •  test: {report.test_count}",
@@ -351,9 +399,8 @@ class AnnotatorView(QWidget):
         if report.issues:
             msg_lines.append("\nتحذيرات:")
             msg_lines.extend(f"• {issue}" for issue in report.issues)
-
-        QMessageBox.information(self, "تم تجهيز الـ Dataset", "\n".join(msg_lines))
         self._status_label.setText(f"جُهّز dataset في {output}")
+        QMessageBox.information(self, "تم تجهيز الـ Dataset", "\n".join(msg_lines))
 
     def _confirm_dataset_overwrite(self, output: Path) -> bool:
         """يطلب تأكيداً صريحاً قبل حذف مجلد dataset قائم."""
