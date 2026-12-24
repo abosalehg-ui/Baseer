@@ -36,6 +36,11 @@ def _add_violation(db: Database, video_id: int, **values: object) -> int:
     return int(db.fetch_one("SELECT max(id) FROM violations")[0])
 
 
+def _wait_until_stopped(app, handle) -> None:
+    """ينتظر خروج الـthread: تدمير الواجهة وهو يعمل يُسقط العملية (Qt fatal)."""
+    assert _pump_until(app, lambda: not handle.is_running())
+
+
 def _press(widget, key: Qt.Key, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
     widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, modifiers))
 
@@ -84,7 +89,7 @@ def test_evaluation_runs_off_main_thread(
     monkeypatch.setattr(QMessageBox, "critical", lambda *args: messages.append(args[-1]))
 
     view._on_evaluate()
-    assert view.background_handles(), messages
+    (handle,) = view.background_handles()
     assert not view._eval_btn.isEnabled()
 
     assert _pump_until(qt_app, lambda: bool(messages))
@@ -92,6 +97,7 @@ def test_evaluation_runs_off_main_thread(
     assert threads and threads[0] is not threading.main_thread()
     assert view._eval_btn.isEnabled()
     assert view.background_handles() == []
+    _wait_until_stopped(qt_app, handle)
 
 
 def test_cvat_export_runs_off_main_thread(
@@ -109,13 +115,14 @@ def test_cvat_export_runs_off_main_thread(
         return [Path("a.xml"), Path("b.xml")]
 
     view._start_task(_export, "جارٍ...", view._on_cvat_exported)
-    assert len(view.background_handles()) == 1
+    (handle,) = view.background_handles()
     assert not view._export_btn.isEnabled() and not view._prepare_btn.isEnabled()
 
     release.set()
     assert _pump_until(qt_app, lambda: bool(shown))
     assert "2" in shown[0]
     assert view._export_btn.isEnabled() and view._prepare_btn.isEnabled()
+    _wait_until_stopped(qt_app, handle)
 
 
 def test_inference_progress_follows_frames(qt_app, isolated_db: Database) -> None:  # noqa: F811
