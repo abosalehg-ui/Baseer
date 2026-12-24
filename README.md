@@ -163,7 +163,7 @@ python -m pytest --cov=app --cov-report=term
 python -m pytest tests/test_rules.py -v
 ```
 
-**449 اختباراً** تمر بدون GPU ولا ultralytics، بتغطية **83%**:
+**451 اختباراً** تمر بدون GPU ولا ultralytics، بتغطية **83%**:
 
 | الطبقة | التغطية |
 |--------|---------|
@@ -332,7 +332,7 @@ python scripts/export_study.py --format all --output data/exports
 
 | المعيار | الحالة |
 |--------|--------|
-| اختبارات وحدة | **449** نجاح (تغطية 83%) |
+| اختبارات وحدة | **451** نجاح (تغطية 83%) |
 | Ruff (lint) | نظيف 100% |
 | Black (format) | منسّق (الإصدار مثبَّت في CI ويُحدَّث عبر Dependabot) |
 | حدود حجم الملفات والدوالّ | ✅ **مفروضة في CI** عبر `scripts/check_structure.py` |

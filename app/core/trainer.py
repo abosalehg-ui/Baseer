@@ -312,7 +312,14 @@ def _default_evaluate(model_path: Path, dataset_yaml: Path) -> EvalReport:
         raise RuntimeError("يحتاج ultralytics — ثبّت requirements.txt") from exc
 
     model = YOLO(str(model_path))
-    metrics = model.val(data=str(dataset_yaml), verbose=False)
+    # رسوم التقييم بجوار النموذج؛ الافتراضي `runs/` في مجلد التشغيل، وقد لا يُكتب فيه
+    metrics = model.val(
+        data=str(dataset_yaml),
+        project=str(model_path.resolve().parent),
+        name="evaluation",
+        exist_ok=True,
+        verbose=False,
+    )
     box = metrics.box
 
     per_class: dict[str, float] = {}

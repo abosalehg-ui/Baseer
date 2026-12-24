@@ -289,3 +289,64 @@ def test_attach_progress_callback_no_stop_when_flag_false() -> None:
     trainer = _FakeTrainer()
     captured["fn"](trainer)  # type: ignore[operator]
     assert trainer.stop is False
+
+
+# ============================================
+# العقد مع ultralytics
+# ============================================
+def test_default_evaluate_reads_ap50_by_class_and_writes_beside_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ap50` مرتّب حسب `ap_class_index`، و`maps` هو mAP50-95 لا AP50."""
+    import sys
+    from types import SimpleNamespace
+
+    from app.core.trainer import _default_evaluate
+
+    calls: list[dict[str, object]] = []
+    box = SimpleNamespace(
+        ap_class_index=[2, 0],
+        ap50=[0.9, 0.4],
+        maps=[0.1, 0.2, 0.3],
+        map50=0.65,
+        map=0.2,
+        mp=1,
+        mr=1,
+    )
+
+    class _Yolo:
+        def __init__(self, _path: str) -> None: ...
+
+        def val(self, **kwargs: object) -> object:
+            calls.append(kwargs)
+            return SimpleNamespace(box=box, names={0: "vehicle", 1: "plate", 2: "helmet"})
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=_Yolo))
+    report = _default_evaluate(tmp_path / "best.pt", tmp_path / "dataset.yaml")
+
+    assert report.per_class_map50 == {"helmet": 0.9, "vehicle": 0.4}
+    assert calls[0]["project"] == str(tmp_path.resolve())
+
+
+def test_progress_callback_reports_real_losses() -> None:
+    from types import SimpleNamespace
+
+    from app.core.trainer import EpochMetrics, _attach_progress_callback
+
+    hooks: dict[str, object] = {}
+    seen: list[EpochMetrics] = []
+    model = SimpleNamespace(add_callback=lambda event, fn: hooks.update({event: fn}))
+    _attach_progress_callback(model, 5, seen.append, None)
+
+    trainer = SimpleNamespace(
+        epoch=0,
+        tloss=[1.5, 0.5, 0.25],
+        label_loss_items=lambda losses, prefix: {
+            f"{prefix}/{name}_loss": value
+            for name, value in zip(("box", "cls", "dfl"), losses, strict=True)
+        },
+        metrics={"metrics/mAP50(B)": 0.4},
+    )
+    hooks["on_fit_epoch_end"](trainer)  # type: ignore[operator]
+    assert (seen[0].box_loss, seen[0].cls_loss, seen[0].dfl_loss) == (1.5, 0.5, 0.25)
+    assert (seen[0].epoch, seen[0].map50) == (1, 0.4)
