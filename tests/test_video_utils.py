@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,14 +52,28 @@ def test_parse_fps(raw, expected) -> None:
 # ============================================
 def test_parse_recorded_at_iso() -> None:
     result = _parse_recorded_at({"creation_time": "2026-03-01T08:30:00.000000Z"})
-    assert isinstance(result, datetime)
-    assert result.year == 2026 and result.month == 3
+    assert result == datetime(2026, 3, 1, 8, 30, tzinfo=UTC).astimezone().replace(tzinfo=None)
 
 
 def test_parse_recorded_at_apple_key() -> None:
     result = _parse_recorded_at({"com.apple.quicktime.creationdate": "2025-12-31T23:59:59+03:00"})
-    assert isinstance(result, datetime)
-    assert result.year == 2025
+    expected = datetime.fromisoformat("2025-12-31T23:59:59+03:00").astimezone()
+    assert result == expected.replace(tzinfo=None)
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="tzset غير متاح على Windows")
+def test_parse_recorded_at_converts_utc_to_local_time(monkeypatch) -> None:
+    """الكاميرا تكتب UTC؛ في الرياض 21:30 UTC هي 00:30 من اليوم التالي."""
+    monkeypatch.setenv("TZ", "Asia/Riyadh")
+    time.tzset()
+    try:
+        result = _parse_recorded_at({"creation_time": "2026-03-01T21:30:00Z"})
+        naive = _parse_recorded_at({"creation_time": "2026-03-01T21:30:00"})
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert result == datetime(2026, 3, 2, 0, 30)
+    assert naive == datetime(2026, 3, 1, 21, 30)
 
 
 @pytest.mark.parametrize(

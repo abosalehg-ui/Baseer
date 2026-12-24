@@ -127,9 +127,8 @@ def _cached_cvat_settings() -> CvatSettings:
 def get_settings() -> AppSettings:
     """يعيد إعدادات التطبيق الأساسية (مُخزَّنة مؤقتاً).
 
-    كانت تُنشئ `AppSettings()` جديدة في كل استدعاء — أي إعادة قراءة وتحليل
-    لملف `.env` من القرص في مُنشئ كل خدمة وكل عنصر واجهة. الإعدادات ثابتة
-    طوال عمر العملية، فنقرأها مرة واحدة. للاختبارات: `reset_settings_cache()`.
+    ثابتة طوال عمر العملية، فيُقرأ `.env` مرة واحدة. للاختبارات:
+    `reset_settings_cache()`.
     """
     return _cached_settings()
 

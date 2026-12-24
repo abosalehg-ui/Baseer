@@ -43,7 +43,7 @@ def _moto_frame(frame: int, *, with_helmet: bool) -> list[Detection]:
         Detection(frame, ms, "person", 0.9, (110, 150, 140, 220), track_id=2),
     ]
     if with_helmet:
-        out.append(Detection(frame, ms, "helmet", 0.9, (110, 195, 140, 230), track_id=3))
+        out.append(Detection(frame, ms, "helmet", 0.9, (115, 150, 135, 170), track_id=3))
     return out
 
 
@@ -162,9 +162,9 @@ def test_first_crossing_frame_empty_track() -> None:
 # 4. الترحيلات وسجل التدقيق
 # ============================================
 def test_migrations_are_recorded_and_idempotent(tmp_db: Database) -> None:
-    assert tmp_db.applied_migrations() == [1, 2]
+    assert tmp_db.applied_migrations() == [1, 2, 3]
     tmp_db.init_schema()  # إعادة التشغيل لا تُعيد التطبيق
-    assert tmp_db.applied_migrations() == [1, 2]
+    assert tmp_db.applied_migrations() == [1, 2, 3]
     assert tmp_db.table_exists("audit_log")
 
 

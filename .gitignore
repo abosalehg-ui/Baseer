@@ -41,6 +41,7 @@ data/*.duckdb.wal
 models/pretrained/*.pt
 models/pretrained/*.onnx
 models/finetuned/*/
+runs/
 
 # البيئة
 .env

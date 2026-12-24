@@ -24,8 +24,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.constants import SOURCE_ARABIC_NAMES, SourceType
+from app.constants import SOURCE_ARABIC_NAMES, SourceType, source_type_name, video_status_name
 from app.core.library import ImportReport, LibraryService, VideoDetails
+from app.ui.display import isolate
 from app.ui.theme import COMFORTABLE_TOUCH_TARGET
 from app.ui.widgets.thumbnail_grid import ThumbnailGrid, VideoCard
 from app.ui.widgets.video_player import VideoPlayer
@@ -438,16 +439,15 @@ class LibraryView(QWidget):
     def _format_details(details: VideoDetails) -> str:
         """يبني جدول التفاصيل — كل قيمة **مهروبة** قبل حقنها في HTML.
 
-        اسم ملف مثل `<img src=x>` أو `</b><a href="...">` كان يُرندر كوسم فعلي
-        في الـQLabel. المصدر (نظام الملفات) غير موثوق فيُهرَّب دائماً.
+        اسم الملف من نظام الملفات غير موثوق: `<img src=x>` يُرندر وسماً في QLabel.
         """
         dimensions = (
             f"{details.width}×{details.height}" if details.width and details.height else None
         )
         rows: list[tuple[str, object | None]] = [
             ("المعرّف", details.id),
-            ("الاسم", details.filename),
-            ("المصدر", details.source_type),
+            ("الاسم", isolate(details.filename)),
+            ("المصدر", source_type_name(details.source_type)),
             ("المدة (ثانية)", details.duration_sec),
             ("الأبعاد", dimensions),
             ("FPS", details.fps),
@@ -455,7 +455,7 @@ class LibraryView(QWidget):
             ("الحجم (م.ب)", details.file_size_mb),
             ("تاريخ التسجيل", details.recorded_at),
             ("تاريخ الاستيراد", details.imported_at),
-            ("الحالة", details.status),
+            ("الحالة", video_status_name(details.status)),
         ]
         lines = [
             f"<b>{html.escape(label)}:</b> "

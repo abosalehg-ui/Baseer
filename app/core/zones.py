@@ -12,18 +12,18 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from app.constants import ZONE_TYPE_ARABIC_NAMES
 from app.core.db import Database, get_database
 from app.utils.geometry import Point, parse_metadata_json, parse_polygon_json
 
 logger = logging.getLogger(__name__)
 
 # أنواع المناطق المدعومة (تطابق ما تفحصه الكواشف في rules.py/detectors)
-ZONE_TYPES: tuple[str, ...] = (
-    "stop_line",
-    "no_parking",
-    "lane_line_solid",
-    "lane_line_dashed",
-)
+ZONE_TYPES: tuple[str, ...] = tuple(ZONE_TYPE_ARABIC_NAMES)
+
+# مناطق مغلقة تحتاج ثلاث نقاط. `lane_direction` مضلّع يحيط بالمسار، وضلعه الأول
+# (النقطة 1 ← النقطة 2) يحدّد اتجاه السير المسموح فيه.
+CLOSED_ZONE_TYPES: frozenset[str] = frozenset({"no_parking", "lane_direction"})
 
 
 @dataclass(frozen=True)
@@ -57,17 +57,19 @@ class ZoneService:
             video_id: معرّف المقطع.
             zone_type: أحد `ZONE_TYPES`.
             polygon: قائمة نقاط (x, y). خطوط التوقف/المسار تحتاج نقطتين على الأقل،
-                والمناطق المغلقة (no_parking) تحتاج ثلاث نقاط على الأقل.
+                والمناطق المغلقة (`CLOSED_ZONE_TYPES`) تحتاج ثلاث نقاط على الأقل.
             metadata: بيانات إضافية اختيارية.
         """
         if zone_type not in ZONE_TYPES:
             raise ValueError(f"نوع منطقة غير مدعوم: {zone_type} — المدعوم: {ZONE_TYPES}")
-        min_points = 3 if zone_type == "no_parking" else 2
+        min_points = 3 if zone_type in CLOSED_ZONE_TYPES else 2
         if len(polygon) < min_points:
             raise ValueError(
-                f"النوع '{zone_type}' يحتاج {min_points} نقاط على الأقل، الحالي: {len(polygon)}"
+                f"النوع «{ZONE_TYPE_ARABIC_NAMES[zone_type]}» يحتاج {min_points} نقاط على الأقل، الحالي: {len(polygon)}"
             )
         normalized = [(float(x), float(y)) for x, y in polygon]
+        if zone_type == "lane_direction" and normalized[0] == normalized[1]:
+            raise ValueError("أول نقطتين تحدّدان اتجاه السير، فيجب أن تكونا مختلفتين")
         self._db.execute(
             "INSERT INTO zones (video_id, zone_type, polygon, metadata) VALUES (?, ?, ?, ?)",
             (
@@ -114,4 +116,4 @@ class ZoneService:
         self._db.execute("DELETE FROM zones WHERE video_id = ?", (video_id,))
 
 
-__all__ = ["ZONE_TYPES", "ZoneRecord", "ZoneService"]
+__all__ = ["CLOSED_ZONE_TYPES", "ZONE_TYPES", "ZoneRecord", "ZoneService"]

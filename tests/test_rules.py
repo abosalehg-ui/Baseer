@@ -122,14 +122,14 @@ def test_red_light_detector_no_fire_without_stop_line() -> None:
 # Wrong direction
 # ============================================
 def test_wrong_direction_detector_fires() -> None:
-    # 4 tracks تتجه شرقاً، 1 track يتجه غرباً (عكس الاتجاه)
+    # 10 tracks تتجه شرقاً و1 غرباً: شارع باتجاه واحد (91%) وفيه مخالف
     dets: list[Detection] = []
-    for tid in (1, 2, 3, 4):
+    for tid in range(10, 20):
         # شرقاً
         for f in range(60):
             dets.append(_det(f, tid, "vehicle", (f * 5 + tid, 0, f * 5 + 10 + tid, 10), ms=f * 100))
 
-    # tid=5 يتجه غرباً
+    # tid=5 وحده يتجه غرباً
     for f in range(60):
         x = 300 - f * 5
         dets.append(_det(f, 5, "vehicle", (x, 100, x + 10, 110), ms=f * 100))
@@ -137,7 +137,7 @@ def test_wrong_direction_detector_fires() -> None:
     violations = WrongDirectionDetector(min_duration_sec=1.0).detect(
         build_tracks(dets), detections_by_frame(dets), [], fps=10.0
     )
-    assert any(v.track_id == 5 for v in violations)
+    assert [v.track_id for v in violations] == [5]
     assert all(v.violation_type == ViolationType.WRONG_DIRECTION for v in violations)
 
 
@@ -172,8 +172,8 @@ def test_no_helmet_no_fire_when_helmet_present() -> None:
     for f in range(60):
         dets.append(_det(f, 1, "motorcycle", (100, 200, 150, 280), ms=f * 100))
         dets.append(_det(f, 2, "person", (110, 150, 140, 220), ms=f * 100))
-        # helmet متداخل مع motorcycle
-        dets.append(_det(f, 3, "helmet", (110, 195, 140, 230), ms=f * 100))
+        # الخوذة على رأس الراكب — فوق الدراجة ولا تتقاطع مع صندوقها
+        dets.append(_det(f, 3, "helmet", (115, 150, 135, 170), ms=f * 100))
 
     violations = NoHelmetDetector(min_duration_sec=1.0).detect(
         build_tracks(dets), detections_by_frame(dets), [], fps=10.0

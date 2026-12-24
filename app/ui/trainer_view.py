@@ -34,6 +34,7 @@ from app.core.trainer import (
     TrainResult,
 )
 from app.workers.runner import ThreadHandle, run_worker
+from app.workers.task_worker import TaskWorker
 from app.workers.training_worker import TrainingWorker
 
 logger = logging.getLogger(__name__)
@@ -47,11 +48,12 @@ class TrainerView(QWidget):
         self._settings = get_settings()
         self._service = TrainerService()
         self._training: ThreadHandle | None = None
+        self._evaluation: ThreadHandle | None = None
         self._build_ui()
 
     def background_handles(self) -> list[ThreadHandle]:
         """مقابض العمّال الجارية — يقرأها `MainWindow.closeEvent` قبل إغلاق القاعدة."""
-        return [self._training] if self._training is not None else []
+        return [h for h in (self._training, self._evaluation) if h is not None]
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -74,7 +76,7 @@ class TrainerView(QWidget):
         root.addWidget(self._log, stretch=2)
 
         self._eval_table = QTableWidget(0, 2, self)
-        self._eval_table.setHorizontalHeaderLabels(["class", "mAP50"])
+        self._eval_table.setHorizontalHeaderLabels(["الفئة", "mAP50"])
         self._eval_table.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self._eval_table.setAlternatingRowColors(True)
         self._eval_table.setAccessibleName("جدول تقييم النموذج لكل فئة")
@@ -267,14 +269,26 @@ class TrainerView(QWidget):
         if not best.exists():
             QMessageBox.warning(self, "best.pt مفقود", f"غير موجود: {best}")
             return
-        try:
-            report = self._service.evaluate(best, ds)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "فشل التقييم", str(exc))
-            return
-        self._show_eval_report(report)
+        self._eval_btn.setEnabled(False)
+        self._status.setText("جارٍ تقييم best.pt...")
+        self._evaluation = run_worker(
+            TaskWorker(lambda: self._service.evaluate(best, ds)),
+            parent=self,
+            on_finished=self._show_eval_report,
+            on_failed=self._on_evaluate_failed,
+        )
+
+    def _end_evaluation(self, status: str) -> None:
+        self._evaluation = None
+        self._eval_btn.setEnabled(True)
+        self._status.setText(status)
+
+    def _on_evaluate_failed(self, message: str) -> None:
+        self._end_evaluation("فشل التقييم")
+        QMessageBox.critical(self, "فشل التقييم", message)
 
     def _show_eval_report(self, report: EvalReport) -> None:
+        self._end_evaluation(f"اكتمل التقييم — mAP50={report.map50:.3f}")
         self._log.append(
             f"=== التقييم: mAP50={report.map50:.3f} mAP={report.map:.3f} "
             f"P={report.precision:.3f} R={report.recall:.3f} ==="

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 from collections.abc import Callable
@@ -169,9 +170,9 @@ class EvidenceDialog(QDialog):
         row = self._require_row()
         plate = row["license_plate"] or "—"
         return (
-            f"<b>الملف:</b> {row['filename']} &nbsp;|&nbsp; "
+            f"<b>الملف:</b> {html.escape(row['filename'])} &nbsp;|&nbsp; "
             f"<b>البداية:</b> {row['start_ms']} ms &nbsp;|&nbsp; "
-            f"<b>اللوحة:</b> {plate}<br>{row['notes'] or ''}"
+            f"<b>اللوحة:</b> {html.escape(plate)}<br>{html.escape(row['notes'] or '')}"
         )
 
     def _try_build_player(self) -> QWidget | None:

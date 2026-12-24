@@ -11,8 +11,11 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from itertools import pairwise
+from statistics import median
+from typing import Any, ClassVar
 
 from app.constants import ViolationType
 from app.core.analyzer import Detection
@@ -147,6 +150,8 @@ def consecutive_runs(frames: list[int], *, max_gap: int = 1) -> list[tuple[int, 
     يسمح بفجوة `max_gap` إطاراً (كشف مفقود عابر) قبل قطع الفترة. ضروري لأن
     حساب المدة من (الأخير − الأول) على مجموعة متفرقة يبالغ في التقدير بشدة:
     كشف في الإطار 10 وآخر في الإطار 400 ليس «13 ثانية متواصلة».
+
+    الأرقام مطلقة ولا تعرف `frame_stride`؛ الكواشف تستخدم `longest_run`.
     """
     if not frames:
         return []
@@ -162,11 +167,47 @@ def consecutive_runs(frames: list[int], *, max_gap: int = 1) -> list[tuple[int, 
     return runs
 
 
+@dataclass(frozen=True)
+class FrameRun:
+    """فترة متواصلة من الإطارات ومدّتها الزمنية."""
+
+    start: int
+    end: int
+    seconds: float
+
+
+def frame_step(frames: Iterable[int]) -> int:
+    """المسافة المعتادة بين إطارين متتاليين — تساوي `frame_stride` عند الاستدلال."""
+    ordered = sorted(set(frames))
+    if len(ordered) < 2:
+        return 1
+    return max(1, int(median(b - a for a, b in pairwise(ordered))))
+
+
+def longest_run(
+    frames: list[int], *, fps: float, step: int = 1, max_missing: int = 2
+) -> FrameRun | None:
+    """أطول فترة متواصلة ضمن `frames`، أو None لو كانت فارغة.
+
+    `step` هو `frame_step` للإطارات المفحوصة، و`max_missing` عدد العيّنات
+    المفقودة المسموح بها داخل الفترة — فالنتيجة لا تتغيّر مع `frame_stride`.
+    """
+    runs = consecutive_runs(frames, max_gap=(max_missing + 1) * step - 1)
+    if not runs:
+        return None
+    start, end = max(runs, key=lambda r: r[1] - r[0])
+    return FrameRun(start, end, (end - start + step) / max(fps, 1e-6))
+
+
 # ============================================
 # Base detector
 # ============================================
 class BaseViolationDetector(ABC):
     """قاعدة كاشف المخالفات."""
+
+    # فئات يجب أن يعرفها النموذج حتى يكون لصمت الكاشف أو نتيجته معنى: نموذج بلا
+    # فئة `helmet` يجعل كل راكب يبدو بلا خوذة.
+    required_classes: ClassVar[frozenset[str]] = frozenset()
 
     @abstractmethod
     def detect(
@@ -207,6 +248,7 @@ def load_zones_from_db(video_id: int, db: Any) -> list[Zone]:
 
 __all__ = [
     "BaseViolationDetector",
+    "FrameRun",
     "Track",
     "ViolationCandidate",
     "Zone",
@@ -215,5 +257,7 @@ __all__ = [
     "consecutive_runs",
     "detections_by_frame",
     "first_crossing_frame",
+    "frame_step",
+    "longest_run",
     "load_zones_from_db",
 ]

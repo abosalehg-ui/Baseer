@@ -861,8 +861,7 @@ feature/* ← ميزات منفصلة
 ### 12.1 المتطلبات الأساسية (System)
 - Windows 11
 - Python 3.11.x
-- NVIDIA Driver ≥ 550
-- CUDA 12.4+
+- NVIDIA Driver ≥ 560
 - Docker Desktop (للـ CVAT)
 - FFmpeg (في PATH)
 - Git
@@ -925,8 +924,8 @@ mypy>=1.11.0
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 2. تثبيت PyTorch مع CUDA 12.4
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# 2. تثبيت PyTorch مع CUDA 12.6
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 
 # 3. باقي التبعيات
 pip install -r requirements.txt

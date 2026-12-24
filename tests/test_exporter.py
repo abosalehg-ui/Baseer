@@ -181,12 +181,12 @@ def test_find_arabic_font_ignores_missing_env(monkeypatch) -> None:
 
 
 def test_find_arabic_font_uses_bundled_assets(tmp_path, monkeypatch) -> None:
-    import app.core.exporter as exporter_mod
+    import app.core.pdf_report as report_mod
 
     monkeypatch.delenv("BASEER_PDF_FONT", raising=False)
     fonts_dir = tmp_path / "assets" / "fonts"
     fonts_dir.mkdir(parents=True)
     bundled = fonts_dir / "Amiri-Regular.ttf"
     bundled.write_bytes(b"fake")
-    monkeypatch.setattr(exporter_mod, "PROJECT_ROOT", tmp_path)
-    assert exporter_mod.find_arabic_font() == bundled
+    monkeypatch.setattr(report_mod, "PROJECT_ROOT", tmp_path)
+    assert report_mod.find_arabic_font() == bundled

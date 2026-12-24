@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import numpy as np
 
 from app.config import AppSettings, get_settings, restrict_permissions
 
@@ -185,6 +186,33 @@ MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity, entity_id);",
         ),
     ),
+    (
+        3,
+        "analysis_runs_and_coco_class_names",
+        (
+            # آخر استدلال لكل مقطع، وفئات النموذج الذي أجراه. بلا REFERENCES:
+            # DuckDB يرفض تعديل جدول `videos` متى أشارت إليه جداول أخرى، والصف
+            # يُحذف مع المقطع في `LibraryService.delete_video`.
+            """
+            CREATE TABLE IF NOT EXISTS analysis_runs (
+                video_id      INTEGER PRIMARY KEY,
+                model_name    VARCHAR,
+                model_classes VARCHAR,
+                frame_stride  INTEGER,
+                analyzed_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            """,
+            # تحليلات سابقة خُزّنت بأسماء COCO فلا يراها أي كاشف. نسجّل فئات
+            # نموذجها قبل التوحيد حتى لا يُحكم على ركّابها بأنهم بلا خوذة.
+            """
+            INSERT INTO analysis_runs (video_id, model_classes, analyzed_at)
+            SELECT DISTINCT video_id, '["motorcycle", "person", "vehicle"]', NULL::TIMESTAMP
+            FROM detections WHERE class_name IN ('car', 'truck', 'bus', 'traffic light');
+            """,
+            "UPDATE detections SET class_name = 'vehicle' "
+            "WHERE class_name IN ('car', 'truck', 'bus');",
+        ),
+    ),
 )
 
 
@@ -196,6 +224,7 @@ class Database:
         self._read_only = read_only
         self._lock = threading.RLock()
         self._in_transaction = False
+        self._wal_backup: Path | None = None
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = self._connect_with_wal_recovery()
         # القاعدة تحوي بيانات شخصية (لوحات، أوقات، مواقع) — للمستخدم وحده
@@ -204,13 +233,9 @@ class Database:
     def _connect_with_wal_recovery(self) -> duckdb.DuckDBPyConnection:
         """يفتح اتصال DuckDB ويتعافى تلقائياً من WAL تالف من crash سابق.
 
-        DuckDB يحتفظ بـ `<db>.wal` لمعاملات لم تُكتب بعد. لو حدث crash
-        (مثل PermissionError قبل تطبيق PR #19)، يبقى الملف بحالة فاسدة
-        وعند فتح DB لاحقاً يفشل بـ InternalException على replay.
-        نُسلك:
-        1) محاولة فتح طبيعية
-        2) لو فشل بسبب WAL، ننقل `.wal` لـ `.wal.broken-<ts>` ونعيد المحاولة
-        3) لا نلمس ملف DB الرئيسي — البيانات الملتزمة تبقى محفوظة
+        `<db>.wal` يحوي معاملات **ملتزمة** لم تُدمج بعد في الملف الرئيسي، فتنحيته
+        تُفقِد كل ما كُتب بعد آخر `CHECKPOINT`. لذلك لا نحذفه بل ننقله إلى
+        `.wal.broken-<ts>`، ونسجّل مساره في `wal_backup` لتُعلم الواجهة المستخدم.
         """
         try:
             return duckdb.connect(database=str(self._db_path), read_only=self._read_only)
@@ -223,20 +248,40 @@ class Database:
 
             backup = wal_path.with_suffix(f".wal.broken-{int(time.time())}")
             logger.warning(
-                "WAL فاسد في %s — نُنحّيه إلى %s ونعيد فتح القاعدة (البيانات الملتزمة سليمة)",
+                "WAL فاسد في %s — نُنحّيه إلى %s ونعيد فتح القاعدة. ما كُتب بعد آخر "
+                "checkpoint غير موجود في القاعدة الآن",
                 wal_path,
                 backup.name,
             )
             try:
                 wal_path.rename(backup)
             except OSError as rename_err:
-                logger.error("تعذّر نقل WAL: %s — حاول الحذف اليدوي", rename_err)
+                logger.error("تعذّر نقل WAL: %s — انقله يدوياً ولا تحذفه", rename_err)
                 raise
+            self._wal_backup = backup
             return duckdb.connect(database=str(self._db_path), read_only=self._read_only)
 
     @property
     def path(self) -> Path:
         return self._db_path
+
+    @property
+    def wal_backup(self) -> Path | None:
+        """ملف الـWAL الذي نُحِّي عند هذا الفتح، أو None لو فُتحت القاعدة طبيعياً."""
+        return self._wal_backup
+
+    def checkpoint(self) -> None:
+        """يدمج الـWAL في الملف الرئيسي — يُستدعى بعد كل كتابة كبيرة.
+
+        لا يرفع استثناءً: البيانات ملتزمة أصلاً، والفشل يعني تأجيل الدمج فقط.
+        """
+        with self._lock:
+            if self._in_transaction:
+                return
+            try:
+                self._conn.execute("CHECKPOINT")
+            except duckdb.Error as exc:
+                logger.warning("تعذّر تنفيذ CHECKPOINT: %s", exc)
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] | None = None) -> Any:
         """ينفذ استعلام SQL ويعيد cursor النتيجة."""
@@ -249,6 +294,23 @@ class Database:
         """ينفذ استعلاماً على مجموعة صفوف."""
         with self._lock:
             self._conn.executemany(sql, rows)
+
+    def insert_columns(self, table: str, columns: dict[str, np.ndarray]) -> None:
+        """يُدرج أعمدة NumPy دفعة واحدة — للجداول الكبيرة (الكشوفات).
+
+        `executemany` يكلّف 1–2 مللي ثانية للصف ويحتجز القفل طوالها فتتجمّد
+        الواجهة. `table` وأسماء الأعمدة ثوابت داخلية لا مدخلات مستخدم.
+        استخدم `np.ma.masked_array` للأعمدة التي تحوي NULL.
+        """
+        names = ", ".join(columns)
+        with self._lock:
+            self._conn.register("_baseer_bulk", columns)
+            try:
+                self._conn.execute(
+                    f"INSERT INTO {table} ({names}) SELECT {names} FROM _baseer_bulk"
+                )
+            finally:
+                self._conn.unregister("_baseer_bulk")
 
     def fetch_one(
         self, sql: str, params: tuple[Any, ...] | list[Any] | None = None
@@ -300,8 +362,12 @@ class Database:
                 finally:
                     self._in_transaction = False
                 raise
-            self._conn.commit()
-            self._in_transaction = False
+            # العلم يعود حتى لو فشل الـcommit، وإلا حُسبت كل معاملة لاحقة
+            # «متداخلة» فاشتغلت بلا begin ولا rollback.
+            try:
+                self._conn.commit()
+            finally:
+                self._in_transaction = False
 
     def init_schema(self) -> None:
         """ينشئ المخطط الأساسي ثم يطبّق الترحيلات غير المُطبَّقة."""

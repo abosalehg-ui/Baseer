@@ -24,12 +24,22 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from app.constants import ZONE_TYPE_ARABIC_NAMES
 from app.core.calibration import CalibrationService
 from app.core.db import Database, get_database
 from app.core.zones import ZONE_TYPES, ZoneService
 from app.ui.widgets.frame_canvas import FrameCanvas
 
 logger = logging.getLogger(__name__)
+
+_LINE_HINT = "خط: نقطتان أو أكثر على امتداد الخط."
+_ZONE_HINTS = {
+    "no_parking": "منطقة مغلقة: 3 نقاط أو أكثر حول المساحة.",
+    "lane_direction": (
+        "حدّد المسار بـ3 نقاط أو أكثر. أول نقطتين هما اتجاه السير المسموح: "
+        "ابدأ من حيث تأتي المركبات، ثم إلى حيث تتجه."
+    ),
+}
 
 
 def numpy_bgr_to_qimage(frame: np.ndarray) -> QImage:
@@ -81,12 +91,13 @@ class ZoneEditorDialog(QDialog):
     def _build_ui(self, image: QImage | None) -> None:
         root = QVBoxLayout(self)
 
-        hint = QLabel(
-            "انقر لإضافة نقاط المنطقة. خط التوقف/المسار: نقطتان. منطقة مغلقة: 3 نقاط أو أكثر.",
-            self,
-        )
+        hint = QLabel("انقر لإضافة نقطة، أو حرّك المؤشر بالأسهم (Shift للدقة) ثم Enter.", self)
+        self._type_hint = QLabel("", self)
         hint.setWordWrap(True)
         root.addWidget(hint)
+        self._type_hint.setWordWrap(True)
+        self._type_hint.setProperty("role", "hint")
+        root.addWidget(self._type_hint)
 
         self._canvas = FrameCanvas(image, self)
         root.addWidget(self._canvas, stretch=1)
@@ -95,7 +106,9 @@ class ZoneEditorDialog(QDialog):
         controls.addWidget(QLabel("نوع المنطقة:", self))
         self._type_combo = QComboBox(self)
         for zt in ZONE_TYPES:
-            self._type_combo.addItem(zt, zt)
+            self._type_combo.addItem(ZONE_TYPE_ARABIC_NAMES[zt], zt)
+        self._type_combo.currentIndexChanged.connect(self._update_type_hint)
+        self._update_type_hint()
         controls.addWidget(self._type_combo)
 
         undo_btn = QPushButton("تراجع عن نقطة", self)
@@ -126,13 +139,16 @@ class ZoneEditorDialog(QDialog):
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 
+    def _update_type_hint(self) -> None:
+        self._type_hint.setText(_ZONE_HINTS.get(str(self._type_combo.currentData()), _LINE_HINT))
+
     def _on_save_zone(self) -> None:
         zone_type = str(self._type_combo.currentData())
         points = self._canvas.points()
         try:
             self._service.add_zone(self._video_id, zone_type, points)
         except ValueError as exc:
-            QMessageBox.warning(self, "نقاط غير كافية", str(exc))
+            QMessageBox.warning(self, "تعذّر حفظ المنطقة", str(exc))
             return
         self._canvas.clear_points()
         self._refresh_zone_list()
@@ -150,7 +166,9 @@ class ZoneEditorDialog(QDialog):
 
         self._zone_list.clear()
         for z in self._service.list_zones(self._video_id):
-            item = QListWidgetItem(f"#{z.id}  {z.zone_type}  ({len(z.polygon)} نقاط)")
+            item = QListWidgetItem(
+                f"#{z.id}  {ZONE_TYPE_ARABIC_NAMES.get(z.zone_type, z.zone_type)}  ({len(z.polygon)} نقاط)"
+            )
             item.setData(Qt.ItemDataRole.UserRole, z.id)
             self._zone_list.addItem(item)
 
@@ -177,7 +195,10 @@ class CalibrationDialog(QDialog):
 
     def _build_ui(self, image: QImage | None) -> None:
         root = QVBoxLayout(self)
-        hint = QLabel("انقر نقطتين تعرف المسافة الحقيقية بينهما، ثم أدخل المسافة بالأمتار.", self)
+        hint = QLabel(
+            "انقر نقطتين (أو الأسهم ثم Enter) تعرف المسافة الحقيقية بينهما، ثم أدخلها بالأمتار.",
+            self,
+        )
         hint.setWordWrap(True)
         root.addWidget(hint)
 

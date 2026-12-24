@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import AppSettings, get_settings
+from app.core.inference import resolve_device
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ def _default_train(
         patience=config.patience,
         optimizer=config.optimizer,
         lr0=config.lr0,
-        device=config.device,
+        device=resolve_device(config.device),
         project=str(config.project),
         name=config.name,
         augment=config.augment,
@@ -258,11 +259,20 @@ def _attach_progress_callback(
     callback: ProgressCallback | None,
     should_stop: Callable[[], bool] | None = None,
 ) -> None:
-    """يربط callback يُستدعى بعد كل epoch، ويطلب الإيقاف عند should_stop()."""
+    """يربط callback يُستدعى بعد كل epoch، ويطلب الإيقاف عند should_stop().
+
+    الحدث `on_fit_epoch_end` يأتي بعد التحقق (validation)، فمقاييسه تخصّ الـepoch
+    نفسه. `on_train_epoch_end` يسبق التحقق ويعطي mAP الـepoch السابق.
+    """
+    last_epoch_seen = False
 
     def _on_epoch_end(trainer: Any) -> None:
+        nonlocal last_epoch_seen
+        # ultralytics يُطلق الحدث مرة أخيرة عند تقييم best.pt — ليست epoch
+        if last_epoch_seen:
+            return
         if callback is not None:
-            metrics = dict(getattr(trainer, "metrics", {}) or {})
+            metrics = {**_train_losses(trainer), **(getattr(trainer, "metrics", None) or {})}
             callback(
                 EpochMetrics(
                     epoch=int(getattr(trainer, "epoch", 0)) + 1,
@@ -277,11 +287,21 @@ def _attach_progress_callback(
         if should_stop is not None and should_stop():
             trainer.stop = True
             logger.info("طُلب إيقاف التدريب — سيتوقف بعد هذا الـ epoch")
+        last_epoch_seen = bool(getattr(trainer, "stop", False))
 
     try:
-        model.add_callback("on_train_epoch_end", _on_epoch_end)
+        model.add_callback("on_fit_epoch_end", _on_epoch_end)
     except Exception:  # noqa: BLE001
         logger.warning("تعذّر تسجيل progress callback")
+
+
+def _train_losses(trainer: Any) -> dict[str, float]:
+    """متوسط خسائر الـepoch بأسماء `train/box_loss`… — `trainer.metrics` لا يحويها."""
+    label = getattr(trainer, "label_loss_items", None)
+    losses = getattr(trainer, "tloss", None)
+    if not callable(label) or losses is None:
+        return {}
+    return {str(k): float(v) for k, v in label(losses, prefix="train").items()}
 
 
 def _default_evaluate(model_path: Path, dataset_yaml: Path) -> EvalReport:
@@ -292,14 +312,22 @@ def _default_evaluate(model_path: Path, dataset_yaml: Path) -> EvalReport:
         raise RuntimeError("يحتاج ultralytics — ثبّت requirements.txt") from exc
 
     model = YOLO(str(model_path))
-    metrics = model.val(data=str(dataset_yaml), verbose=False)
+    # رسوم التقييم بجوار النموذج؛ الافتراضي `runs/` في مجلد التشغيل، وقد لا يُكتب فيه
+    metrics = model.val(
+        data=str(dataset_yaml),
+        project=str(model_path.resolve().parent),
+        name="evaluation",
+        exist_ok=True,
+        verbose=False,
+    )
     box = metrics.box
 
     per_class: dict[str, float] = {}
     names = getattr(metrics, "names", {}) or {}
-    maps_per_class = list(getattr(box, "maps", []) or [])
-    for idx, value in enumerate(maps_per_class):
-        per_class[str(names.get(idx, idx))] = float(value)
+    # `box.maps` هو mAP50-95 لكل الفئات، أما AP50 ففي `ap50` ومرتّب حسب
+    # `ap_class_index` (الفئات الموجودة في بيانات التحقق فقط).
+    for class_id, value in zip(box.ap_class_index, box.ap50, strict=True):
+        per_class[str(names.get(int(class_id), int(class_id)))] = float(value)
 
     return EvalReport(
         map50=float(getattr(box, "map50", 0.0)),

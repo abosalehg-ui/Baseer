@@ -20,25 +20,24 @@ DEFAULT_DEST = PROJECT_ROOT / "models" / "pretrained"
 # ⚠️ ملفات `.pt` حمولات pickle **تُنفِّذ كوداً عند التحميل**. التحقق من البصمة
 # هو ما يحوّل «نزّلنا من رابط HTTPS» إلى ضمان فعلي بأن الملف هو المتوقَّع.
 #
-# البصمتان `None` هنا **عن قصد**: لا يجوز أن يُثبِّتها من لم ينزّل النموذج من
-# مصدره ويتحقق منه خارج النطاق (out-of-band) — بصمة مكتوبة من تنزيلٍ غير موثوق
-# تبدو ضماناً وهي ليست كذلك، وهذا أسوأ من غيابها. والسكربت الآن **يفشل مُغلَقاً**
-# (fail closed) بدل التنزيل بلا تحقق: الخطوة الأولى للمستخدم هي
+# المصدر مستودع Ultralytics الرسمي على Hugging Face عند commit ثابت. البصمتان هما
+# ما ينشره المستودع نفسه (LFS sha256)، وطابقهما تنزيل فعلي بتاريخ 2026-12-24.
+# بعد التنزيل يُكتب `<model>.sha256` بجوار الملف، ويقارنه `app/core/model_integrity`
+# عند **كل** تحميل، فاستبدال الملف على القرص لاحقاً لا يمر بصمت.
 #
-#     python scripts/download_models.py --print-hashes
-#
-# ثم يلصق القيمتين هنا (بعد مقارنتهما بما ينشره Ultralytics). بعدها يعمل
-# التنزيل العادي بتحقق صارم، ويُكتب ملف بصمة مجاور `<model>.sha256` يقارنه
-# `app/core/model_integrity` عند **كل** تحميل — فاستبدال الملف على القرص لاحقاً
-# لا يمر بصمت.
+# لإضافة نموذج: ضع بصمته `None`، ثم شغّل `--print-hashes` (يحفظ `*.unverified` لا
+# `.pt`)، وقارن الناتج بما ينشره المصدر قبل تثبيته هنا.
+_SOURCE = (
+    "https://huggingface.co/Ultralytics/YOLOv8/resolve/27f858f2dc238503a66ce10248cf7ec71a3ded5d"
+)
 MODELS: dict[str, tuple[str, str | None]] = {
     "yolov8x.pt": (
-        "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8x.pt",
-        None,  # ضع بصمة SHA256 هنا (انظر --print-hashes أعلاه)
+        f"{_SOURCE}/yolov8x.pt",
+        "c4d5a3f000d771762f03fc8b57ebd0aae324aeaefdd6e68492a9c4470f2d1e8b",
     ),
     "yolov8m.pt": (
-        "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8m.pt",
-        None,
+        f"{_SOURCE}/yolov8m.pt",
+        "6c25b0b63b1a433843f06d821a9ac1deb8d5805f74f0f38772c7308c5adc55a5",
     ),
 }
 
@@ -64,8 +63,8 @@ def download(
     يُنزَّل إلى ملف مؤقت أولاً: ملف نصفه منزَّل أو فاشل التحقق يجب ألا يبقى
     باسمه النهائي حيث يلتقطه التطبيق لاحقاً كأنه سليم.
 
-    `allow_unverified=True` يسمح بالتنزيل بلا بصمة مثبَّتة — لخطوة
-    `--print-hashes` وحدها، ولا يكتب ملف بصمة مجاوراً.
+    `allow_unverified=True` يسمح بالتنزيل بلا بصمة مثبَّتة، ولا يكتب ملف بصمة
+    مجاوراً. يستخدمه `--print-hashes` (باسم `*.unverified`) و`--allow-unverified`.
     """
     if not url.lower().startswith("https://"):
         raise ValueError(f"روابط النماذج يجب أن تكون HTTPS: {url}")
@@ -163,7 +162,7 @@ def main() -> int:
     parser.add_argument(
         "--print-hashes",
         action="store_true",
-        help="ينزّل ويطبع البصمات لتثبيتها في MODELS (بلا تحقق)",
+        help="ينزّل إلى *.unverified ويطبع البصمات لمراجعتها وتثبيتها في MODELS",
     )
     parser.add_argument(
         "--force",
@@ -182,7 +181,10 @@ def main() -> int:
     for name in args.models:
         dest = args.dest / name
         url, expected = MODELS[name]
-        if dest.exists() and not args.force:
+        if args.print_hashes:
+            # اسم لا يلتقطه التطبيق: ملف لم تُراجَع بصمته لا يجوز أن يُحمَّل بالخطأ
+            dest = dest.with_name(f"{name}.unverified")
+        elif dest.exists() and not args.force:
             if not verify_existing(dest, expected):
                 exit_code = max(exit_code, 3)
             continue

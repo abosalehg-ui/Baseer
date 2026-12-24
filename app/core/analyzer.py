@@ -9,41 +9,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from app.config import AppSettings, get_settings
-from app.constants import DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_IOU_THRESHOLD, VideoStatus
+from app.constants import ReviewStatus, VideoStatus
 from app.core.db import Database, get_database
-from app.core.model_integrity import verify_model_file
-from app.core.readiness import VideoReadiness, readiness_bulk, readiness_for
+from app.core.inference import (
+    AnalysisCancelledError,
+    AnalysisConfig,
+    Detection,
+    InferenceRun,
+    collect_detections,
+    run_yolo,
+)
+from app.core.readiness import (
+    VideoReadiness,
+    model_classes_for,
+    readiness_bulk,
+    readiness_for,
+)
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Detection:
-    """كشف واحد في فريم واحد."""
-
-    frame_no: int
-    timestamp_ms: int
-    class_name: str
-    confidence: float
-    bbox: tuple[float, float, float, float]  # x1, y1, x2, y2
-    track_id: int | None = None
-
-
-@dataclass(frozen=True)
-class AnalysisConfig:
-    """إعدادات تشغيل التحليل."""
-
-    model_path: Path
-    confidence: float = DEFAULT_CONFIDENCE_THRESHOLD
-    iou: float = DEFAULT_IOU_THRESHOLD
-    imgsz: int = 640
-    device: str | int = 0
-    frame_stride: int = 1
-    max_frames: int | None = None
-    # التتبع مفعّل افتراضياً: بدون track_id تُهمَل كل الكشوفات في build_tracks
-    # وتعود كل الكواشف بصفر مخالفات (كلها track-based).
-    enable_tracking: bool = True
 
 
 @dataclass
@@ -58,6 +44,27 @@ class AnalysisResult:
 # نوع الـ callable الذي يُجري الاستدلال الفعلي على ملف فيديو
 # نأخذه كـ dependency لتسهيل الـ mocking في الاختبارات.
 InferenceCallable = Callable[[Path, AnalysisConfig], Iterable[Detection]]
+
+# مخالفة تلقائية لم يحكم عليها إنسان بعد — وحدها القابلة للاستبدال
+_UNREVIEWED_AUTO = (
+    f"(source = 'auto' AND COALESCE(review_status, '{ReviewStatus.PENDING.value}') "
+    f"= '{ReviewStatus.PENDING.value}')"
+)
+
+
+def _already_reviewed(candidate: Any, reviewed: Iterable[tuple[str, int | None, int, int]]) -> bool:
+    """هل حكم مراجع على هذه المخالفة نفسها من قبل؟
+
+    نفس النوع في زمن متداخل ولنفس المركبة. لو غاب رقم المركبة من أحد الطرفين
+    نكتفي بالنوع والزمن.
+    """
+    return any(
+        candidate.violation_type.value == vtype
+        and candidate.start_ms <= end
+        and start <= candidate.end_ms
+        and (track is None or candidate.track_id is None or track == candidate.track_id)
+        for vtype, track, start, end in reviewed
+    )
 
 
 class AnalyzerService:
@@ -84,8 +91,20 @@ class AnalyzerService:
     # ============================================
     # واجهة عامة
     # ============================================
-    def analyze_video(self, video_id: int, config: AnalysisConfig) -> AnalysisResult:
-        """يُجري الاستدلال على مقطع ويخزّن الكشوفات في DB."""
+    def analyze_video(
+        self,
+        video_id: int,
+        config: AnalysisConfig,
+        *,
+        should_stop: Callable[[], bool] | None = None,
+        progress_cb: Callable[[int, int], None] | None = None,
+    ) -> AnalysisResult:
+        """يُجري الاستدلال على مقطع ويخزّن الكشوفات في DB.
+
+        Raises:
+            AnalysisCancelledError: لو أعادت `should_stop` True أثناء العمل. كشوفات
+                المقطع السابقة تبقى كما هي — لا نخزّن نتيجة نصف مقطع.
+        """
         video_row = self._db.fetch_one("SELECT id, filepath FROM videos WHERE id = ?", (video_id,))
         if video_row is None:
             raise ValueError(f"لا يوجد مقطع بالمعرّف {video_id}")
@@ -93,10 +112,15 @@ class AnalyzerService:
         if not filepath.exists():
             raise FileNotFoundError(f"الملف غير موجود: {filepath}")
 
-        inference = self._inference_fn or _default_inference
-        detections = list(inference(filepath, config))
+        run = InferenceRun(should_stop=should_stop, progress_cb=progress_cb)
+        source = (
+            self._inference_fn(filepath, config)
+            if self._inference_fn is not None
+            else run_yolo(filepath, config, run)
+        )
+        detections = collect_detections(source, run)
         # التخزين يضبط الحالة داخل المعاملة نفسها — لا تحديث منفصل بعدها
-        self._store_detections(video_id, detections)
+        self._store_detections(video_id, detections, config, run.model_classes)
 
         frames = len({d.frame_no for d in detections})
         logger.info(
@@ -159,6 +183,9 @@ class AnalyzerService:
 
         يستدعي بعد `analyze_video()` لتوليد جدول `violations` للمقطع.
         يُرجع عدد المخالفات المخزَّنة.
+
+        ما راجعه إنسان لا يُمسّ: تُستبدَل المخالفات التلقائية التي ما زالت
+        `pending` وحدها، ولا يُعاد إدراج مخالفة سبق الحكم عليها.
         """
         from app.core.calibration import CalibrationService
         from app.core.detectors import FollowingDistanceDetector, HighBeamDetector
@@ -186,8 +213,14 @@ class AnalyzerService:
         if video_filepath is not None and Path(video_filepath).exists():
             detectors.append(HighBeamDetector(video_path=video_filepath))
 
+        # كاشف يحتاج فئة لا يعرفها النموذج يعطي حكماً بلا معنى (كل راكب «بلا خوذة»)
+        model_classes = model_classes_for(self._db, [video_id]).get(video_id)
+        if model_classes is not None:
+            detectors = [d for d in detectors if d.required_classes <= model_classes]
+
         run_result = run_detectors(detections, zones, actual_fps, detectors=detectors)
-        candidates = run_result.candidates
+        reviewed = self._reviewed_violations(video_id)
+        candidates = [c for c in run_result.candidates if not _already_reviewed(c, reviewed)]
         failures = run_result.failures
 
         # قراءة لوحات المركبات المخالِفة (اختياري — يُتخطّى بلا كشوفات لوحات/فيديو)
@@ -212,10 +245,10 @@ class AnalyzerService:
 
         # الحذف والإدراج في معاملة واحدة: بدونها، فشل الإدراج يترك المقطع بلا
         # مخالفات تلقائية بعد أن حُذفت القديمة (فقدان بيانات صامت).
-        # نحذف فقط `source='auto'` حتى تبقى المخالفات اليدوية محفوظة.
+        # المخالفات اليدوية وكل ما راجعه إنسان يبقى محفوظاً.
         with self._db.transaction():
             self._db.execute(
-                "DELETE FROM violations WHERE video_id = ? AND source = 'auto'", (video_id,)
+                f"DELETE FROM violations WHERE video_id = ? AND {_UNREVIEWED_AUTO}", (video_id,)
             )
             if rows:
                 self._db.executemany(
@@ -232,6 +265,7 @@ class AnalyzerService:
                 (VideoStatus.ANALYZED.value, video_id),
             )
 
+        self._db.checkpoint()
         if failures:
             logger.warning(
                 "المقطع %d: فشل %d كاشف — %s", video_id, len(failures), "؛ ".join(failures)
@@ -239,6 +273,31 @@ class AnalyzerService:
         logger.info("تم استخراج %d مخالفة من المقطع %d", len(rows), video_id)
         self._last_detector_failures = failures
         return len(rows)
+
+    def _reviewed_violations(self, video_id: int) -> list[tuple[str, int | None, int, int]]:
+        """(النوع، track، البداية، النهاية) لكل مخالفة تلقائية حكم عليها مراجع."""
+        rows = self._db.fetch_all(
+            "SELECT violation_type, track_id, start_ms, end_ms FROM violations "
+            f"WHERE video_id = ? AND source = 'auto' AND NOT ({_UNREVIEWED_AUTO})",
+            (video_id,),
+        )
+        return [
+            (str(r[0]), int(r[1]) if r[1] is not None else None, int(r[2] or 0), int(r[3] or 0))
+            for r in rows
+        ]
+
+    def count_auto_violations(self, video_ids: list[int]) -> tuple[int, int]:
+        """(ما سيُستبدَل، ما سيبقى لأنه مُراجَع) لو أُعيد استخراج هذه المقاطع."""
+        if not video_ids:
+            return 0, 0
+        placeholders = ", ".join("?" for _ in video_ids)
+        row = self._db.fetch_one(
+            f"SELECT COUNT(*) FILTER (WHERE {_UNREVIEWED_AUTO}), COUNT(*) FROM violations "
+            f"WHERE source = 'auto' AND video_id IN ({placeholders})",
+            tuple(video_ids),
+        )
+        replaced, total = (int(row[0]), int(row[1])) if row else (0, 0)
+        return replaced, total - replaced
 
     @property
     def last_detector_failures(self) -> list[str]:
@@ -257,7 +316,7 @@ class AnalyzerService:
         return readiness_for(self._db, video_id)
 
     def readiness_bulk(self, video_ids: list[int]) -> dict[int, VideoReadiness]:
-        """جاهزية دفعة مقاطع في أربعة استعلامات — للجداول (انظر `core/readiness.py`)."""
+        """جاهزية دفعة مقاطع بعدد استعلامات ثابت — للجداول (انظر `core/readiness.py`)."""
         return readiness_bulk(self._db, video_ids)
 
     def _read_plates(
@@ -339,129 +398,63 @@ class AnalyzerService:
     # ============================================
     # تخزين داخلي
     # ============================================
-    def _store_detections(self, video_id: int, detections: Iterable[Detection]) -> None:
-        """يحذف الكشوفات السابقة ويُدرج الجديدة **في معاملة واحدة**.
+    def _store_detections(
+        self,
+        video_id: int,
+        detections: list[Detection],
+        config: AnalysisConfig,
+        model_classes: frozenset[str] | None,
+    ) -> None:
+        """يستبدل كشوفات المقطع بالجديدة **في معاملة واحدة**.
 
-        بلا معاملة، أي فشل في `executemany` (قرص ممتلئ، صف تالف، إلغاء) يترك
-        المقطع بلا كشوفات بعد حذف القديمة — ومعها تضيع كل tracks المقطع فتعود
-        الكواشف بصفر مخالفة. نفس العيب أُصلح في `extract_violations` وبقي هنا،
-        وقائمة التحقق في `.github/pull_request_template.md` تنصّ على القاعدة.
+        بلا معاملة، أي فشل في الإدراج يترك المقطع بلا كشوفات بعد حذف القديمة،
+        فتعود الكواشف بصفر مخالفة.
         """
-        rows = [
-            (
-                video_id,
-                d.frame_no,
-                d.timestamp_ms,
-                d.class_name,
-                d.confidence,
-                d.bbox[0],
-                d.bbox[1],
-                d.bbox[2],
-                d.bbox[3],
-                d.track_id,
-            )
-            for d in detections
-        ]
         with self._db.transaction():
             self._db.execute("DELETE FROM detections WHERE video_id = ?", (video_id,))
-            if rows:
-                self._db.executemany(
-                    """
-                    INSERT INTO detections
-                        (video_id, frame_no, timestamp_ms, class_name, confidence,
-                         bbox_x1, bbox_y1, bbox_x2, bbox_y2, track_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    rows,
-                )
+            if detections:
+                self._db.insert_columns("detections", _detection_columns(video_id, detections))
+            self._db.execute(
+                "INSERT OR REPLACE INTO analysis_runs "
+                "(video_id, model_name, model_classes, frame_stride, analyzed_at) "
+                "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                (
+                    video_id,
+                    config.model_path.name,
+                    json.dumps(sorted(model_classes)) if model_classes is not None else None,
+                    max(1, config.frame_stride),
+                ),
+            )
             self._db.execute(
                 "UPDATE videos SET status = ? WHERE id = ?",
                 (VideoStatus.PRELABELED.value, video_id),
             )
+        self._db.checkpoint()
 
 
-def _default_inference(filepath: Path, config: AnalysisConfig) -> Iterable[Detection]:
-    """مغلِّف ultralytics — يُستدعى فقط عند الاستخدام الحقيقي.
-
-    Lazy import حتى لا نُحمّل torch في كل مرة يُستورد فيها المحلِّل (للاختبارات والـ CI).
-    """
-    try:
-        from ultralytics import YOLO
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError("يحتاج ultralytics — ثبّت requirements.txt") from exc
-
-    # ملف `.pt` حمولة pickle تُنفِّذ كوداً عند التحميل: نطابق بصمته المسجَّلة
-    # بجواره **قبل** تمريره لـYOLO. الاختلاف يرفع استثناءً ويمنع التحميل.
-    verify_model_file(config.model_path)
-
-    model = YOLO(str(config.model_path))
-    stream = model.track if config.enable_tracking else model.predict
-    # نُمرّر vid_stride لـ ultralytics ليتخطّى الإطارات على مستوى فك التشفير/الاستدلال
-    # بدل الاستدلال على كل الإطارات ثم رميها — توفير مباشر بنسبة stride.
-    stride = max(1, config.frame_stride)
-    results = stream(
-        source=str(filepath),
-        conf=config.confidence,
-        iou=config.iou,
-        imgsz=config.imgsz,
-        device=config.device,
-        vid_stride=stride,
-        stream=True,
-        verbose=False,
-    )
-
-    fps = _probe_fps(filepath)
-    for kept_idx, frame_result in enumerate(results):
-        if config.max_frames and kept_idx >= config.max_frames:
-            break
-        # ultralytics يُرجع فقط الإطارات المُبقاة؛ رقم الإطار الحقيقي = المؤشر × stride
-        real_frame_no = kept_idx * stride
-        yield from _detections_from_frame(frame_result, real_frame_no, fps)
-
-
-def _probe_fps(filepath: Path) -> float:
-    """يحاول استخراج fps المقطع — fallback إلى 30 عند الفشل."""
-    try:
-        from app.utils.video_utils import extract_metadata
-
-        meta = extract_metadata(filepath)
-        return float(meta.fps or 30.0)
-    except Exception:  # noqa: BLE001
-        return 30.0
-
-
-def _detections_from_frame(frame_result: Any, frame_idx: int, fps: float) -> list[Detection]:
-    """يحوّل ناتج ultralytics لإطار واحد إلى قائمة Detection."""
-    boxes = getattr(frame_result, "boxes", None)
-    if boxes is None or len(boxes) == 0:
-        return []
-
-    names = frame_result.names if hasattr(frame_result, "names") else {}
-    xyxy = boxes.xyxy.cpu().numpy()
-    conf = boxes.conf.cpu().numpy()
-    cls = boxes.cls.cpu().numpy().astype(int)
-    track_ids = (
-        boxes.id.cpu().numpy().astype(int) if getattr(boxes, "id", None) is not None else None
-    )
-
-    timestamp_ms = int(1000 * frame_idx / max(fps, 1e-6))
-    out: list[Detection] = []
-    for i in range(len(xyxy)):
-        x1, y1, x2, y2 = xyxy[i].tolist()
-        out.append(
-            Detection(
-                frame_no=frame_idx,
-                timestamp_ms=timestamp_ms,
-                class_name=names.get(int(cls[i]), str(int(cls[i]))),
-                confidence=float(conf[i]),
-                bbox=(float(x1), float(y1), float(x2), float(y2)),
-                track_id=int(track_ids[i]) if track_ids is not None else None,
-            )
-        )
-    return out
+def _detection_columns(video_id: int, detections: list[Detection]) -> dict[str, np.ndarray]:
+    """الكشوفات كأعمدة NumPy لـ`Database.insert_columns`."""
+    boxes = np.array([d.bbox for d in detections], dtype=np.float64)
+    return {
+        "video_id": np.full(len(detections), video_id, dtype=np.int32),
+        "frame_no": np.array([d.frame_no for d in detections], dtype=np.int32),
+        "timestamp_ms": np.array([d.timestamp_ms for d in detections], dtype=np.int32),
+        "class_name": np.array([d.class_name for d in detections], dtype=object),
+        "confidence": np.array([d.confidence for d in detections], dtype=np.float64),
+        "bbox_x1": boxes[:, 0],
+        "bbox_y1": boxes[:, 1],
+        "bbox_x2": boxes[:, 2],
+        "bbox_y2": boxes[:, 3],
+        "track_id": np.ma.masked_array(
+            [d.track_id if d.track_id is not None else 0 for d in detections],
+            mask=[d.track_id is None for d in detections],
+            dtype=np.int32,
+        ),
+    }
 
 
 __all__ = [
+    "AnalysisCancelledError",
     "AnalysisConfig",
     "AnalysisResult",
     "AnalyzerService",

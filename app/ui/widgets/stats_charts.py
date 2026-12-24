@@ -1,81 +1,118 @@
 """widgets رسوم بيانية بـ PyQtGraph للداشبورد.
 
-خلفية الرسوم تتبع لوحة الثيم بدل فرض الأبيض دائماً: على ويندوز بثيم داكن كان
-الداشبورد يعرض رسوماً بيضاء ساطعة وسط واجهة داكنة.
+كل الألوان من لوحة الثيم. الرسوم للقراءة لا للتحريك: السحب والتكبير معطّلان حتى
+تمرّر عجلة الفأرة الصفحة بدل أن تكبّر الرسم.
 """
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from typing import Any
+
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from app.ui import theme
 
+# ارتفاع صف الشريط الواحد — يتسع لسطر من اسم المخالفة
+_BAR_ROW_HEIGHT = 34
+_MIN_CHART_HEIGHT = 220
 
-def _bar_widget_or_label(title: str, data: list[tuple[str, int]], parent: QWidget) -> QWidget:
-    """يبني bar chart عبر pyqtgraph، أو label بديل لو غير متاح."""
+
+def _chart_container(title: str, parent: QWidget | None) -> tuple[QWidget, QVBoxLayout]:
     container = QWidget(parent)
     layout = QVBoxLayout(container)
     layout.setContentsMargins(0, 0, 0, 0)
+    label = QLabel(title, container)
+    label.setStyleSheet("font-weight: bold;")
+    layout.addWidget(label)
+    return container, layout
 
-    title_label = QLabel(title, container)
-    title_label.setStyleSheet("font-weight: bold;")
-    layout.addWidget(title_label)
 
-    if not data:
-        empty = QLabel("لا توجد بيانات", container)
-        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty.setProperty("role", "muted")
-        layout.addWidget(empty)
-        return container
+def _add_message(layout: QVBoxLayout, text: str) -> None:
+    message = QLabel(text)
+    message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    message.setProperty("role", "muted")
+    layout.addWidget(message)
 
-    try:
-        import pyqtgraph as pg
-    except ImportError:
-        # Fallback: نص بسيط
-        for label, value in data:
-            layout.addWidget(QLabel(f"  • {label}: {value}", container))
-        return container
+
+def _static_plot(container: QWidget) -> Any:
+    """PlotWidget بلون الثيم وبلا سحب ولا قائمة."""
+    import pyqtgraph as pg
 
     palette = theme.active_palette()
     plot = pg.PlotWidget(parent=container)
     plot.setBackground(palette.plot_bg)
-    _style_axes(plot, palette)
-    labels = [d[0] for d in data]
-    values = [d[1] for d in data]
-    x = list(range(len(labels)))
-
-    bar = pg.BarGraphItem(x=x, height=values, width=0.6, brush=palette.primary)
-    plot.addItem(bar)
-    plot.getAxis("bottom").setTicks([list(zip(x, labels, strict=False))])
-    plot.setMinimumHeight(220)
-    layout.addWidget(plot)
-    return container
+    # التطبيق RTL، فيعكس Qt مكان المحاور ويصير `right` على اليسار بعيداً عن الأشرطة
+    plot.getPlotItem().setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+    plot.setMouseEnabled(x=False, y=False)
+    plot.setMenuEnabled(False)
+    plot.hideButtons()
+    for name in ("bottom", "left", "right"):
+        axis = plot.getAxis(name)
+        axis.setPen(palette.border)
+        axis.setTextPen(palette.plot_fg)
+    return plot
 
 
 def make_bar_chart(
     title: str, data: list[tuple[str, int]], parent: QWidget | None = None
 ) -> QWidget:
-    """يبني bar chart للعرض في الداشبورد."""
-    return _bar_widget_or_label(title, data, parent or QWidget())
+    """أشرطة أفقية تنمو من اليمين، وقيمة كل شريط مكتوبة عند طرفه.
+
+    أفقية لأن أسماء المخالفات العربية طويلة؛ تحت أعمدة رأسية تتراكب بعد ثلاثة.
+    """
+    container, layout = _chart_container(title, parent)
+    if not data:
+        _add_message(layout, "لا توجد بيانات")
+        return container
+    try:
+        import pyqtgraph as pg
+    except ImportError:
+        for label, value in data:
+            layout.addWidget(QLabel(f"  • {label}: {value}", container))
+        return container
+
+    palette = theme.active_palette()
+    plot = _static_plot(container)
+    rows = list(range(len(data)))
+    values = [value for _, value in data]
+    peak = max(values)
+
+    plot.addItem(
+        pg.BarGraphItem(x0=0, y=rows, height=0.55, width=values, brush=palette.info, pen=None)
+    )
+    for row, value in zip(rows, values, strict=True):
+        text = pg.TextItem(str(value), color=palette.plot_fg, anchor=(1.2, 0.5))
+        text.setPos(value, row)
+        plot.addItem(text)
+
+    plot.hideAxis("left")
+    plot.hideAxis("bottom")
+    plot.showAxis("right")
+    axis = plot.getAxis("right")
+    axis.setTicks([[(row, label) for row, (label, _) in zip(rows, data, strict=True)]])
+    metrics = QFontMetrics(container.font())
+    axis.setWidth(max(metrics.horizontalAdvance(label) for label, _ in data) + 24)
+
+    plot.invertX(True)
+    plot.invertY(True)
+    plot.setXRange(0, peak * 1.12 or 1, padding=0)
+    plot.setYRange(-0.6, len(data) - 0.4, padding=0)
+    plot.setFixedHeight(len(data) * _BAR_ROW_HEIGHT + 24)
+    plot.setAccessibleName(f"{title}: " + "، ".join(f"{label} {value}" for label, value in data))
+    layout.addWidget(plot)
+    return container
 
 
 def make_line_chart(
     title: str, points: list[tuple[float, float]], parent: QWidget | None = None
 ) -> QWidget:
-    """يبني line chart (e.g. مخالفات عبر الزمن)."""
-    container = QWidget(parent)
-    layout = QVBoxLayout(container)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.addWidget(QLabel(title, container))
-
+    """خط بنقاط؛ المرور على نقطة يعرض قيمتها."""
+    container, layout = _chart_container(title, parent)
     if not points:
-        empty = QLabel("لا توجد بيانات", container)
-        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty.setProperty("role", "muted")
-        layout.addWidget(empty)
+        _add_message(layout, "لا توجد بيانات")
         return container
-
     try:
         import pyqtgraph as pg
     except ImportError:
@@ -84,13 +121,26 @@ def make_line_chart(
         return container
 
     palette = theme.active_palette()
-    plot = pg.PlotWidget(parent=container)
-    plot.setBackground(palette.plot_bg)
-    _style_axes(plot, palette)
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    plot.plot(xs, ys, pen=pg.mkPen(palette.info, width=2), symbol="o")
-    plot.setMinimumHeight(220)
+    plot = _static_plot(container)
+    xs = [x for x, _ in points]
+    ys = [y for _, y in points]
+    plot.plot(xs, ys, pen=pg.mkPen(palette.info, width=2))
+    plot.addItem(
+        pg.ScatterPlotItem(
+            xs,
+            ys,
+            size=9,
+            brush=palette.info,
+            pen=pg.mkPen(palette.plot_bg, width=2),
+            hoverable=True,
+            hoverSize=13,
+            tip=lambda x, y, data: f"{x:g} ← {y:g}",
+        )
+    )
+    plot.showGrid(y=True, alpha=0.15)
+    plot.setYRange(0, max(ys) * 1.1 or 1, padding=0)
+    plot.getAxis("bottom").setTicks([[(x, f"{x:g}") for x in xs]])
+    plot.setMinimumHeight(_MIN_CHART_HEIGHT)
     layout.addWidget(plot)
     return container
 
@@ -103,51 +153,58 @@ def make_heatmap(
     col_labels: list[str] | None = None,
     parent: QWidget | None = None,
 ) -> QWidget:
-    """يبني خريطة حرارية (rows × cols)."""
-    container = QWidget(parent)
-    layout = QVBoxLayout(container)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.addWidget(QLabel(title, container))
-
+    """خريطة حرارية (rows × cols) بلون واحد يشتدّ مع العدد، ومحورين مُسمَّيين."""
+    container, layout = _chart_container(title, parent)
     if not matrix or not matrix[0]:
-        empty = QLabel("لا توجد بيانات", container)
-        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty.setProperty("role", "muted")
-        layout.addWidget(empty)
+        _add_message(layout, "لا توجد بيانات")
         return container
-
     try:
         import numpy as np
         import pyqtgraph as pg
     except ImportError:
-        layout.addWidget(QLabel("pyqtgraph غير متاح", container))
+        _add_message(layout, "pyqtgraph غير متاح")
         return container
 
-    arr = np.array(matrix)
-    img_view = pg.ImageView(parent=container)
-    img_view.setImage(arr.T)  # transpose ليتطابق مع orientation العين
-    img_view.ui.histogram.hide()
-    img_view.ui.menuBtn.hide()
-    img_view.ui.roiBtn.hide()
-    img_view.setMinimumHeight(220)
-    layout.addWidget(img_view)
+    palette = theme.active_palette()
+    values = np.array(matrix)
+    n_rows, n_cols = values.shape
+    peak = int(values.max())
+    rows = row_labels or [str(i) for i in range(n_rows)]
+    cols = col_labels or [str(i) for i in range(n_cols)]
 
-    if row_labels and col_labels:
-        layout.addWidget(QLabel(f"الصفوف: {', '.join(row_labels)}", container))
-        layout.addWidget(QLabel(f"الأعمدة: {', '.join(map(str, col_labels))}", container))
+    plot = _static_plot(container)
+    image = pg.ImageItem(values.T, levels=(0, max(peak, 1)))
+    image.setLookupTable(
+        pg.ColorMap(
+            [0.0, 1.0], [pg.mkColor(palette.plot_bg), pg.mkColor(palette.info)]
+        ).getLookupTable(nPts=256)
+    )
+    plot.addItem(image)
+    plot.hideAxis("left")
+    plot.showAxis("right")
+    plot.getAxis("right").setTicks([[(i + 0.5, name) for i, name in enumerate(rows)]])
+    plot.getAxis("right").setWidth(
+        max(QFontMetrics(container.font()).horizontalAdvance(name) for name in rows) + 24
+    )
+    plot.getAxis("bottom").setTicks([[(i + 0.5, name) for i, name in enumerate(cols)]])
+    plot.invertY(True)
+    plot.setXRange(0, n_cols, padding=0)
+    plot.setYRange(0, n_rows, padding=0)
+    plot.setMinimumHeight(_MIN_CHART_HEIGHT + 20)
 
+    def _show_cell(position: QPointF) -> None:
+        point = plot.getViewBox().mapSceneToView(position)
+        row, col = int(point.y() // 1), int(point.x() // 1)
+        inside = 0 <= row < n_rows and 0 <= col < n_cols
+        plot.setToolTip(f"{rows[row]}، {cols[col]}: {values[row, col]}" if inside else "")
+
+    plot.scene().sigMouseMoved.connect(_show_cell)
+    layout.addWidget(plot)
+
+    scale = QLabel(f"اللون من 0 إلى {peak} — مرّر المؤشر على خلية لعددها", container)
+    scale.setProperty("role", "muted")
+    layout.addWidget(scale)
     return container
-
-
-def _style_axes(plot: object, palette: theme.Palette) -> None:
-    """يلوّن محاور الرسم بلون نص الثيم حتى تبقى مقروءة في الوضعين."""
-    for axis_name in ("bottom", "left"):
-        try:
-            axis = plot.getAxis(axis_name)
-            axis.setPen(palette.plot_fg)
-            axis.setTextPen(palette.plot_fg)
-        except Exception:  # noqa: BLE001
-            continue
 
 
 __all__ = ["make_bar_chart", "make_heatmap", "make_line_chart"]

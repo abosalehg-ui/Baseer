@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
-from typing import Final
+from typing import Final, TypeVar
 
 # ============================================
 # فئات الكشف للموديل (Detection Classes)
@@ -25,6 +26,19 @@ DETECTION_CLASSES: Final[dict[int, str]] = {
 }
 
 CLASS_NAME_TO_ID: Final[dict[str, int]] = {v: k for k, v in DETECTION_CLASSES.items()}
+
+# ترجمة أسماء النماذج الجاهزة (COCO) إلى أسماء المشروع. الكواشف تفهم أسماء
+# `DETECTION_CLASSES` وحدها. `traffic light` غير مُترجَم عمداً: COCO لا يميّز لونه.
+MODEL_CLASS_ALIASES: Final[dict[str, str]] = {
+    "car": "vehicle",
+    "truck": "vehicle",
+    "bus": "vehicle",
+}
+
+
+def canonical_class_name(name: str) -> str:
+    """اسم الفئة كما يفهمه المشروع؛ الاسم غير المعروف يعود كما هو."""
+    return MODEL_CLASS_ALIASES.get(name, name)
 
 
 # ============================================
@@ -107,6 +121,14 @@ class VideoStatus(str, Enum):
     ANALYZED = "analyzed"
 
 
+VIDEO_STATUS_ARABIC_NAMES: Final[dict[VideoStatus, str]] = {
+    VideoStatus.IMPORTED: "مستورد",
+    VideoStatus.PRELABELED: "مصنَّف آلياً",
+    VideoStatus.REVIEWED: "مُراجَع",
+    VideoStatus.ANALYZED: "محلَّل",
+}
+
+
 # ============================================
 # حالات مراجعة المخالفات
 # ============================================
@@ -117,6 +139,58 @@ class ReviewStatus(str, Enum):
     CONFIRMED = "confirmed"
     FALSE_POSITIVE = "false_positive"
     UNCERTAIN = "uncertain"
+
+
+REVIEW_STATUS_ARABIC_NAMES: Final[dict[ReviewStatus, str]] = {
+    ReviewStatus.PENDING: "بانتظار المراجعة",
+    ReviewStatus.CONFIRMED: "مؤكَّدة",
+    ReviewStatus.FALSE_POSITIVE: "إيجابية كاذبة",
+    ReviewStatus.UNCERTAIN: "غير مؤكدة",
+}
+
+
+# ============================================
+# أنواع المناطق (Zones)
+# ============================================
+ZONE_TYPE_ARABIC_NAMES: Final[dict[str, str]] = {
+    "stop_line": "خط توقف",
+    "no_parking": "ممنوع الوقوف",
+    "lane_line_solid": "خط مسار متصل",
+    "lane_line_dashed": "خط مسار متقطع",
+    "lane_direction": "اتجاه السير",
+}
+
+
+# ============================================
+# أسماء عربية لقيم قادمة من القاعدة
+# ============================================
+_E = TypeVar("_E", bound=Enum)
+
+
+def _arabic_name(names: Mapping[_E, str], enum_type: type[_E], value: str | None) -> str:
+    """الاسم العربي لقيمة مخزَّنة، أو القيمة نفسها إن كانت غير معروفة."""
+    if not value:
+        return "—"
+    try:
+        return names[enum_type(value)]
+    except (KeyError, ValueError):
+        return value
+
+
+def violation_type_name(value: str | None) -> str:
+    return _arabic_name(VIOLATION_ARABIC_NAMES, ViolationType, value)
+
+
+def source_type_name(value: str | None) -> str:
+    return _arabic_name(SOURCE_ARABIC_NAMES, SourceType, value)
+
+
+def video_status_name(value: str | None) -> str:
+    return _arabic_name(VIDEO_STATUS_ARABIC_NAMES, VideoStatus, value)
+
+
+def review_status_name(value: str | None) -> str:
+    return _arabic_name(REVIEW_STATUS_ARABIC_NAMES, ReviewStatus, value)
 
 
 # ============================================
