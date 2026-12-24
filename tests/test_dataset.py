@@ -200,7 +200,7 @@ def test_validate_dataset_flags_low_class_counts(tmp_path: Path) -> None:
 
 
 def test_validate_dataset_clean_when_thresholds_met(tmp_path: Path) -> None:
-    samples = [LabeledSample(*_make_sample(tmp_path, f"s{i}", [0])) for i in range(120)]
+    samples = [LabeledSample(*_make_sample(tmp_path, f"clip{i % 10}-{i}", [0])) for i in range(120)]
     split = split_samples(samples, seed=0)
     stats = compute_class_stats(samples, class_names={0: "v"})
     report = validate_dataset(split, stats, min_per_class=100)

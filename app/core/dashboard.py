@@ -21,17 +21,22 @@ logger = logging.getLogger(__name__)
 _VIOLATION_MOMENT = "(v.recorded_at + to_seconds(CAST(vi.start_ms / 1000 AS BIGINT)))"
 
 
+# ما يدخل في الإحصاءات: كل مخالفة إلا ما حكم المراجع بأنه إيجابية كاذبة
+_COUNTED = f"vi.review_status IS DISTINCT FROM '{ReviewStatus.FALSE_POSITIVE.value}'"
+
+
 # ============================================
 # هياكل البيانات
 # ============================================
 @dataclass(frozen=True)
 class DashboardKPIs:
-    """مؤشرات الأداء الرئيسية."""
+    """مؤشرات الأداء الرئيسية — الأعداد لا تشمل الإيجابيات الكاذبة."""
 
     total_videos: int
     total_violations: int
     avg_violations_per_video: float
     sources_breakdown: dict[str, int] = field(default_factory=dict)
+    excluded_false_positives: int = 0
 
 
 @dataclass(frozen=True)
@@ -86,9 +91,12 @@ class DashboardService:
     # ============================================
     def get_kpis(self) -> DashboardKPIs:
         videos_row = self._db.fetch_one("SELECT COUNT(*) FROM videos")
-        violations_row = self._db.fetch_one("SELECT COUNT(*) FROM violations")
+        violations_row = self._db.fetch_one(
+            f"SELECT COUNT(*) FILTER (WHERE {_COUNTED}), COUNT(*) FROM violations vi"
+        )
         total_videos = int(videos_row[0]) if videos_row else 0
         total_violations = int(violations_row[0]) if violations_row else 0
+        excluded = int(violations_row[1]) - total_violations if violations_row else 0
         avg = total_violations / total_videos if total_videos else 0.0
 
         source_rows = self._db.fetch_all(
@@ -101,6 +109,7 @@ class DashboardService:
             total_violations=total_violations,
             avg_violations_per_video=avg,
             sources_breakdown=sources,
+            excluded_false_positives=excluded,
         )
 
     # ============================================
@@ -109,13 +118,13 @@ class DashboardService:
     def violations_by_type(self) -> list[tuple[str, int]]:
         """يُرجع (violation_type, count) مرتباً نزولياً."""
         rows = self._db.fetch_all(
-            "SELECT violation_type, COUNT(*) FROM violations "
+            f"SELECT violation_type, COUNT(*) FROM violations vi WHERE {_COUNTED} "
             "GROUP BY violation_type ORDER BY COUNT(*) DESC"
         )
         return [(str(r[0]), int(r[1])) for r in rows]
 
     def violations_by_review_status(self) -> dict[str, int]:
-        """عدد المخالفات لكل حالة مراجعة."""
+        """عدد المخالفات لكل حالة مراجعة — يشمل الإيجابيات الكاذبة."""
         rows = self._db.fetch_all(
             "SELECT review_status, COUNT(*) FROM violations GROUP BY review_status"
         )
@@ -126,7 +135,7 @@ class DashboardService:
         rows = self._db.fetch_all(
             f"SELECT EXTRACT(hour FROM {_VIOLATION_MOMENT})::INTEGER, COUNT(vi.id) "
             "FROM violations vi JOIN videos v ON vi.video_id = v.id "
-            "WHERE v.recorded_at IS NOT NULL "
+            f"WHERE v.recorded_at IS NOT NULL AND {_COUNTED} "
             "GROUP BY 1 ORDER BY 1"
         )
         return [(int(r[0]), int(r[1])) for r in rows]
@@ -141,7 +150,7 @@ class DashboardService:
         """
         row = self._db.fetch_one(
             "SELECT COUNT(*) FROM violations vi JOIN videos v ON vi.video_id = v.id "
-            "WHERE v.recorded_at IS NULL"
+            f"WHERE v.recorded_at IS NULL AND {_COUNTED}"
         )
         return int(row[0]) if row else 0
 
@@ -150,7 +159,7 @@ class DashboardService:
         rows = self._db.fetch_all(
             f"SELECT (EXTRACT(dow FROM {_VIOLATION_MOMENT})::INTEGER + 6) % 7, COUNT(vi.id) "
             "FROM violations vi JOIN videos v ON vi.video_id = v.id "
-            "WHERE v.recorded_at IS NOT NULL "
+            f"WHERE v.recorded_at IS NOT NULL AND {_COUNTED} "
             "GROUP BY 1 ORDER BY 1"
         )
         return [(int(r[0]), int(r[1])) for r in rows]
@@ -161,7 +170,7 @@ class DashboardService:
             f"SELECT (EXTRACT(dow FROM {_VIOLATION_MOMENT})::INTEGER + 6) % 7, "
             f"EXTRACT(hour FROM {_VIOLATION_MOMENT})::INTEGER, COUNT(vi.id) "
             "FROM violations vi JOIN videos v ON vi.video_id = v.id "
-            "WHERE v.recorded_at IS NOT NULL "
+            f"WHERE v.recorded_at IS NOT NULL AND {_COUNTED} "
             "GROUP BY 1, 2"
         )
         return {(int(r[0]), int(r[1])): int(r[2]) for r in rows}
@@ -171,7 +180,7 @@ class DashboardService:
         rows = self._db.fetch_all(
             f"SELECT DATE({_VIOLATION_MOMENT}), COUNT(vi.id) "
             "FROM violations vi JOIN videos v ON vi.video_id = v.id "
-            "WHERE v.recorded_at IS NOT NULL "
+            f"WHERE v.recorded_at IS NOT NULL AND {_COUNTED} "
             "GROUP BY 1 ORDER BY 1"
         )
         out: list[tuple[date, int]] = []
