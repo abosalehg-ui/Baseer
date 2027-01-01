@@ -16,9 +16,9 @@
 # PyPI هنا يسحب نسخة CPU. أبقيناهما مرجعاً للإصدار الأدنى.
 # ultralytics الأقدم من 8.4.193 يزيح رقم الإطار مع vid_stride، فتؤخذ صورة الدليل
 # واللوحة من إطار غير إطار المخالفة.
-ultralytics>=8.4.193,<8.5          # ⚠️ AGPL-3.0 — راجع LICENSE و docs/licensing.md
-torch>=2.14.0,<3
-torchvision>=0.29.0,<1
+ultralytics>=8.4.265,<8.5          # ⚠️ AGPL-3.0 — راجع LICENSE و docs/licensing.md
+torch>=2.16.0,<3
+torchvision>=0.29.2,<1
 # opencv-python فقط — لا تُضِف opencv-contrib-python معه (يتصادمان على مساحة cv2)
 opencv-python>=4.14.0.94,<5
 # ⚠️ PaddleOCR 3.x أزال use_angle_cls / use_gpu / show_log ومعامل cls في .ocr()
@@ -27,7 +27,7 @@ opencv-python>=4.14.0.94,<5
 # بـTypeError يُبتلع بصمت في `OCRService._safe_read`.
 paddleocr>=2.10.0,<3
 paddlepaddle-gpu>=2.6.2,<3
-numpy>=2.2.6,<3
+numpy>=2.4.6,<3
 
 # قاعدة البيانات
 duckdb>=1.1.0,<2
